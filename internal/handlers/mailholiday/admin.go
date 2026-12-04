@@ -383,12 +383,62 @@ func RegisterAdminUsers(srv socketapi.Server, store db.Store, cfg *config.Server
 				"ip":       d.IP,
 				"online":   d.Online,
 				"remote":   true,
+				"sys":      map[string]any{"info": d.Info, "perf": d.Perf, "ts": d.Ts},
 			})
 		}
 		ack(util.OK(map[string]any{"devices": devices}))
 		logger.Info(mod, "admin:listDevices 返回",
 			"devices", fmt.Sprintf("%v", devices))
 	})
+
+	// ---- 设备登录历史（device_assets 表，含离线设备；按机器码去重） ----
+	srv.On("admin:listDeviceAssets", func(c socketapi.Conn, raw json.RawMessage, ack socketapi.Ack) {
+		auth, ok := authedUser(c)
+		if !ok {
+			ack(util.Fail("未登录"))
+			return
+		}
+		if !admin.IsServerAdminByUsername(auth.Username, cfg, store) {
+			ack(util.Fail("需要 SERVER_ADMIN 权限"))
+			return
+		}
+		rows, err := store.ListDeviceAssets(context.Background())
+		if err != nil {
+			logger.Error(mod, "admin:listDeviceAssets 查询失败", "error", err.Error())
+			ack(util.Fail("查询失败：" + err.Error()))
+			return
+		}
+		out := make([]any, 0, len(rows))
+		for _, r := range rows {
+			out = append(out, map[string]any{
+				"id":           r.ID,
+				"machineCode": r.MachineCode,
+				"hostname":    r.Hostname,
+				"os":           r.OS,
+				"board":        r.Board,
+				"mem":          r.MEM,
+				"loginHistory": unmarshalAsset(r.LoginHistory),
+				"cpus":         unmarshalAsset(r.CPUs),
+				"gpus":         unmarshalAsset(r.GPUs),
+				"macs":         unmarshalAsset(r.MACs),
+				"diskList":     unmarshalAsset(r.DiskList),
+				"netDevices":   unmarshalAsset(r.NetDevices),
+			})
+		}
+		ack(util.OK(map[string]any{"devices": out}))
+	})
+}
+
+// unmarshalAsset 解析落库的 JSON 文本段；空串返回 nil，解析失败回退原始字符串。
+func unmarshalAsset(raw string) any {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var v any
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		return raw
+	}
+	return v
 }
 
 // asIntStrict 对标 TS: Number.isInteger(v) && v > 0 的严格正整数判定。

@@ -699,6 +699,25 @@ type JobRow struct {
 	UpdatedAt   time.Time `db:"updated_at" gorm:"type:datetime;not null"`
 }
 
+// DeviceAssetRow 对应 device_assets 表（登录过的设备资产历史）。
+// 以稳定机器码（主板 ID/SN + CPU 混合哈希）为唯一键；仅存结构化分段，无冗余概览/时间列。
+type DeviceAssetRow struct {
+	ID          int64  `db:"id" gorm:"primaryKey;autoIncrement;type:bigint unsigned;not null"`
+	MachineCode string `db:"machine_code" gorm:"uniqueIndex;type:varchar(64);not null"`
+	Hostname    string `db:"hostname" gorm:"type:varchar(128)"`
+	OS          string `db:"os" gorm:"type:varchar(128)"`
+	Board       string `db:"board" gorm:"type:varchar(128)"`
+	MEM         string `db:"mem" gorm:"type:varchar(128)"`
+	// LoginHistory 累积登录记录 JSON：[{ userId, username, lastLoginDate, ip }]
+	LoginHistory string `db:"login_history" gorm:"type:text"`
+	// CPUs/GPUs/MACs/NetDevices 硬件明细 JSON 数组；DiskList 为 [{ name, size }]。
+	CPUs       string `db:"cpus" gorm:"column:cpus;type:text"`
+	GPUs       string `db:"gpus" gorm:"column:gpus;type:text"`
+	MACs       string `db:"macs" gorm:"column:macs;type:text"`
+	DiskList   string `db:"disk_list" gorm:"column:disk_list;type:text"`
+	NetDevices string `db:"net_devices" gorm:"column:net_devices;type:text"`
+}
+
 // ---- 表名映射：GORM 的 AutoMigrate 依赖它，查询侧仍统一用 Table("...") 显式指定。 ----
 
 func (UserRow) TableName() string                   { return "users" }
@@ -751,6 +770,7 @@ func (ProxyAccessRequestRow) TableName() string     { return "proxy_access_reque
 func (AssetRow) TableName() string                  { return "assets" }
 func (AssetFlowRow) TableName() string              { return "asset_flows" }
 func (JobRow) TableName() string                    { return "jobs" }
+func (DeviceAssetRow) TableName() string            { return "device_assets" }
 
 // ==================== 负载 struct（序列化给客户端，对应 types.ts） ====================
 

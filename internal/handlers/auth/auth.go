@@ -320,6 +320,7 @@ type clientInfo struct {
 	ip       string
 	location string
 	device   string
+	machine  map[string]any
 }
 
 // clientInfoFrom 解析 data.clientInfo（TS 同名函数，字段逐字一致）。
@@ -338,7 +339,65 @@ func clientInfoFrom(m map[string]any) clientInfo {
 	if v, ok := strField(raw, "device"); ok {
 		ci.device = trimSlice(v, 120)
 	}
+	if mach, ok := raw["machine"].(map[string]any); ok {
+		ci.machine = mach
+	}
 	return ci
+}
+
+// recordLoginAsset 登录/注册成功后按机器码登记或刷新设备资产历史；无机器码、无 store 时静默跳过。
+// 机器码由客户端基于主板 ID/SN + CPU 标识混合哈希生成，这里只做透传落库与用户关联。
+func (h *handler) recordLoginAsset(ctx context.Context, ci clientInfo, userID int64, username, device, ip string) {
+	if h.store == nil || ci.machine == nil {
+		return
+	}
+	code, _ := ci.machine["code"].(string)
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return
+	}
+	board, _ := ci.machine["board"].(string)
+	hostname, _ := ci.machine["hostname"].(string)
+	macs := machineMacList(ci.machine["macs"])
+	uid := userID
+	_ = h.store.UpsertDeviceAsset(ctx, db.UpsertDeviceAssetInput{
+		MachineCode:   code,
+		Hostname:      hostname,
+		UserID:        &uid,
+		Username:      username,
+		OS:            device,
+		Board:         board,
+		LoginIP:       ip,
+		MACs:          macs,
+		RecordHistory: true,
+	})
+}
+
+// machineMacList 兼容字符串/字符串数组两种形态，去重小写后返回。
+func machineMacList(v any) []string {
+	seen := map[string]bool{}
+	var out []string
+	push := func(s string) {
+		mac := strings.ToLower(strings.TrimSpace(s))
+		if mac == "" || seen[mac] || strings.Count(mac, ":") != 5 {
+			return
+		}
+		seen[mac] = true
+		out = append(out, mac)
+	}
+	switch t := v.(type) {
+	case []any:
+		for _, x := range t {
+			if s, ok := x.(string); ok {
+				push(s)
+			}
+		}
+	case string:
+		for _, x := range strings.Split(t, ",") {
+			push(x)
+		}
+	}
+	return out
 }
 
 // headerGet 大小写不敏感地读请求头（HTTP 头名本来不区分大小写）。
@@ -784,6 +843,7 @@ func (h *handler) onRegister(c socketapi.Conn, raw json.RawMessage, ack socketap
 	setAuth(c, &types.Auth{ID: user.ID, Username: user.Username, Nick: nickOut, SessionID: session.ID, SessionDevice: session.Device})
 	a := authed(c)
 	h.joinUserRooms(ctx, c, a)
+	h.recordLoginAsset(ctx, ci, user.ID, user.Username, device, h.resolveSessionIp(c, ci.ip))
 	// TODO(presence): addPresence(user.id, socket.id) + broadcastPresence(...) 待 presence 包移植后接入。
 
 	payload, err := h.loginPayload(ctx, user, session)
@@ -885,6 +945,7 @@ func (h *handler) onLogin(c socketapi.Conn, raw json.RawMessage, ack socketapi.A
 	h.joinUserRooms(ctx, c, auth)
 	// TODO(presence): addPresence + broadcastPresence 待 presence 包移植后接入。
 	h.notifyOtherSessions(ctx, user.ID, session.ID, device, ip, ci.location)
+	h.recordLoginAsset(ctx, ci, user.ID, user.Username, device, ip)
 
 	payload, err := h.loginPayload(ctx, &user.User, session)
 	if err != nil {

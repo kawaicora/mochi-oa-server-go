@@ -11,6 +11,7 @@
 package rtcdev
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
 	"strings"
@@ -78,6 +79,9 @@ type DeviceSnapshot struct {
 	OS       string
 	IP       string
 	Online   bool
+	Info     any
+	Perf     any
+	Ts       int64
 }
 
 // ListDevices 返回远程设备注册表快照（只读拷贝；不改 register/heartbeat/断线任何现有逻辑）。
@@ -88,14 +92,20 @@ func ListDevices() []DeviceSnapshot {
 	cutoff := time.Now().UnixMilli() - 30_000
 	out := make([]DeviceSnapshot, 0, len(devices))
 	for id, d := range devices {
-		out = append(out, DeviceSnapshot{
+		snap := DeviceSnapshot{
 			DeviceID: id,
 			Name:     d.name,
 			Username: d.username,
 			OS:       d.osName,
 			IP:       d.ip,
 			Online:   d.lastSeen >= cutoff,
-		})
+		}
+		if d.sys != nil {
+			snap.Info = d.sys.Info
+			snap.Perf = d.sys.Perf
+			snap.Ts = d.sys.Ts
+		}
+		out = append(out, snap)
 	}
 	return out
 }
@@ -287,6 +297,88 @@ func shellOf(p *string) string {
 	return *p
 }
 
+// collectMACs 汇总主出口网卡 MAC（去重、小写），返回数组；不参与机器码哈希。
+func collectMACs(m map[string]any) []string {
+	seen := map[string]bool{}
+	var out []string
+	push := func(v any) {
+		mac := strings.ToLower(strOf(v))
+		if mac == "" || seen[mac] || mac == "00:00:00:00:00:00" || strings.Count(mac, ":") != 5 {
+			return
+		}
+		seen[mac] = true
+		out = append(out, mac)
+	}
+	if mach, ok := m["machine"].(map[string]any); ok {
+		switch v := mach["macs"].(type) {
+		case []any:
+			for _, x := range v {
+				push(x)
+			}
+		case string:
+			for _, x := range strings.Split(v, ",") {
+				push(x)
+			}
+		}
+	}
+	if hw, ok := m["hardware"].(map[string]any); ok {
+		if nets, ok := hw["networks"].([]any); ok {
+			for _, n := range nets {
+				if nm, ok := n.(map[string]any); ok {
+					// 仅取连接外网的主出口网卡（default=true）MAC
+					if dflt, _ := nm["default"].(bool); dflt {
+						push(nm["mac"])
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// hwArray 取硬件快照中指定段的数组，缺失时返回 nil。
+func hwArray(m map[string]any, key string) []any {
+	if hw, ok := m["hardware"].(map[string]any); ok {
+		if a, ok := hw[key].([]any); ok {
+			return a
+		}
+	}
+	return nil
+}
+
+// recordDeviceAsset 把上报设备按稳定机器码记入 device_assets 历史；无机器码或无 store 时静默跳过。
+// 机器码由客户端基于主板 ID/SN + CPU 标识混合哈希生成；这里只做透传落库与摘要归并。
+func recordDeviceAsset(st db.Store, info any, deviceID, username, ip, osName string) {
+	if st == nil {
+		return
+	}
+	m, _ := info.(map[string]any)
+	if m == nil {
+		return
+	}
+	mach, _ := m["machine"].(map[string]any)
+	code := strings.TrimSpace(strOf(mach["code"]))
+	if code == "" {
+		return
+	}
+	board := strOf(mach["board"])
+	if board == "" {
+		board = strOf(m["board"])
+	}
+	_ = st.UpsertDeviceAsset(context.Background(), db.UpsertDeviceAssetInput{
+		MachineCode: code,
+		Hostname:    strOf(m["hostname"]),
+		OS:          osName,
+		Board:       board,
+		MEM:         strOf(m["totalMem"]),
+		CPUs:        hwArray(m, "cpu"),
+		GPUs:        hwArray(m, "gpus"),
+		MACs:        collectMACs(m),
+		DiskList:    hwArray(m, "disks"),
+		NetDevices:  hwArray(m, "networks"),
+	})
+}
+
 // ==================== 注册入口 ====================
 
 // RegisterDev 注册全部远程设备控制事件（对标 registerDevHandlers）。
@@ -412,6 +504,8 @@ func RegisterDev(c Ctx) {
 		complete := dev.osName != "" && dev.ip != ""
 		ctrlID := dev.controller
 		devMu.Unlock()
+		// 按稳定机器码落设备资产历史（不存在则建档，存在则刷新最近在线与摘要）。
+		recordDeviceAsset(st, d.Info, deviceID, username, dev.ip, dev.osName)
 		if ctrlID != "" {
 			ctrl := connByID(srv, ctrlID)
 			if ctrl != nil {

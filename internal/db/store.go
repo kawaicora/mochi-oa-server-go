@@ -118,6 +118,25 @@ type CreateSessionInput struct {
 	ExpiresAt string
 }
 
+// UpsertDeviceAssetInput 落库设备资产历史；MachineCode 为空则跳过（无稳定标识不建档）。
+// 硬件数组整体刷新；RecordHistory=true 时把本次登录用户/IP 累积进 LoginHistory（仅登录链路）。
+type UpsertDeviceAssetInput struct {
+	MachineCode string
+	Hostname    string
+	OS          string
+	Board       string
+	MEM         string
+	LoginIP     string
+	UserID      *int64
+	Username    string
+	CPUs        []any
+	GPUs        []any
+	MACs        []string
+	DiskList    []any
+	NetDevices  []any
+	RecordHistory bool
+}
+
 // UpsertAfdianOrderInput 落库爱发电订单。
 type UpsertAfdianOrderInput struct {
 	OutTradeNo    string
@@ -554,6 +573,10 @@ type Store interface {
 	// UpsertServerAdmin 设某用户为 SERVER_ADMIN（已存在则更新时间）；createdBy 记录创建人用户 id。
 	UpsertServerAdmin(ctx context.Context, username string, createdBy int64) error
 	DeleteServerAdmin(ctx context.Context, username string) error
+
+	// ---- 设备资产历史（device_assets 表，按稳定机器码去重） ----
+	UpsertDeviceAsset(ctx context.Context, in UpsertDeviceAssetInput) error
+	ListDeviceAssets(ctx context.Context) ([]types.DeviceAssetRow, error)
 
 	// ---- 假期 ----
 	ListHolidays(ctx context.Context, year int64) ([]types.Holiday, error)
