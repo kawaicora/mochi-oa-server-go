@@ -65,6 +65,7 @@ func (s *MySqlStore) autoMigrateTables(ctx context.Context) error {
 		&types.DepartmentMemberRow{},
 		&types.GroupRow{},
 		&types.GroupMemberRow{},
+		&types.GroupNickRow{},
 		&types.ConversationRow{},
 		&types.ConversationMemberRow{},
 		&types.MessageRow{},

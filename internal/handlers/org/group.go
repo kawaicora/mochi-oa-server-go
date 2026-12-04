@@ -332,6 +332,82 @@ func RegisterGroupHandlers(srv socketapi.Server) {
 		ack(util.OK(map[string]any{"members": members}))
 	})
 
+	// ---- 设置/清除我在该群的个人昵称 ----
+	srv.On("group:setNick", func(c socketapi.Conn, data json.RawMessage, ack socketapi.Ack) {
+		a := getAuth(c)
+		if a == nil {
+			ack(util.Fail("未登录"))
+			return
+		}
+		d := parseData(data)
+		gid, ok := toInt64(d["groupId"])
+		if !ok || gid <= 0 {
+			ack(util.Fail("参数不合法"))
+			return
+		}
+		nick := strings.TrimSpace(strVal(d, "nick"))
+		if len([]rune(nick)) > 64 {
+			ack(util.Fail("昵称过长"))
+			return
+		}
+		role, _, _ := store.GetGroupMember(ctx, gid, a.ID)
+		if role == "" {
+			ack(util.Fail("不在群中"))
+			return
+		}
+		if err := store.UpsertGroupNick(ctx, gid, a.ID, nick); err != nil {
+			logger.Error(mod, "设置群昵称失败", "error", err.Error(), "group", gid, "user", a.ID)
+			ack(util.Fail("操作失败"))
+			return
+		}
+		_ = srv.EmitTo(util.GroupRoom(gid), "group:nick-updated", map[string]any{
+			"groupId": gid, "userId": a.ID, "nick": nick,
+		})
+		ack(util.OK(map[string]any{"nick": nick}))
+	})
+
+	// ---- 群主/管理员修改群名 ----
+	srv.On("group:rename", func(c socketapi.Conn, data json.RawMessage, ack socketapi.Ack) {
+		a := getAuth(c)
+		if a == nil {
+			ack(util.Fail("未登录"))
+			return
+		}
+		d := parseData(data)
+		gid, ok := toInt64(d["groupId"])
+		if !ok || gid <= 0 {
+			ack(util.Fail("参数不合法"))
+			return
+		}
+		if !isName(d["name"]) {
+			ack(util.Fail("群名不合法"))
+			return
+		}
+		name := strings.TrimSpace(d["name"].(string))
+		group, _ := store.GetGroupByID(ctx, gid)
+		if group == nil {
+			ack(util.Fail("群不存在"))
+			return
+		}
+		myRole, _, _ := store.GetGroupMember(ctx, gid, a.ID)
+		if !isServerAdmin(a) && !canManage(myRole) {
+			ack(util.Fail("仅群主/管理员可修改群名"))
+			return
+		}
+		if existing, _ := store.GetGroupByName(ctx, group.CompanyID, name); existing != nil && existing.ID != gid {
+			ack(util.Fail("已存在同名群"))
+			return
+		}
+		if err := store.RenameGroup(ctx, gid, name); err != nil {
+			logger.Error(mod, "修改群名失败", "error", err.Error(), "group", gid)
+			ack(util.Fail("操作失败"))
+			return
+		}
+		_ = srv.EmitTo(util.GroupRoom(gid), "group:members-updated", map[string]any{"groupId": gid})
+		_ = srv.EmitTo(util.GroupRoom(gid), "group:renamed", map[string]any{"groupId": gid, "name": name})
+		ack(util.OK(map[string]any{"group": group}))
+	})
+
 	// ---- 群主/管理员移除成员 ----
 	srv.On("group:kick", func(c socketapi.Conn, data json.RawMessage, ack socketapi.Ack) {
 		a := getAuth(c)

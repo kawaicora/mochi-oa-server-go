@@ -86,6 +86,15 @@ type GroupMemberRow struct {
 	MutedUntil *time.Time `db:"muted_until" gorm:"type:datetime"` // 可空：禁言截止
 }
 
+// GroupNickRow 对应 group_nick 表：成员在某个群里的个人昵称（其他人看到的群内称呼）。
+// 复合主键 (group_id, user_id)；nick 为空串表示清除自定义昵称、回落到 users.nick。
+type GroupNickRow struct {
+	GroupID   int64     `db:"group_id" gorm:"primaryKey;type:bigint unsigned;not null"`
+	UserID    int64     `db:"user_id" gorm:"primaryKey;index;type:bigint unsigned;not null"`
+	Nick      string    `db:"nick" gorm:"type:varchar(64);not null"`
+	UpdatedAt time.Time `db:"updated_at" gorm:"type:datetime;not null"`
+}
+
 // ConversationRow 对应 conversations 表。
 type ConversationRow struct {
 	ID        int64     `db:"id" gorm:"primaryKey;autoIncrement;type:bigint unsigned;not null"`
@@ -699,6 +708,7 @@ func (DepartmentRow) TableName() string             { return "departments" }
 func (DepartmentMemberRow) TableName() string       { return "department_members" }
 func (GroupRow) TableName() string                  { return "groups" }
 func (GroupMemberRow) TableName() string            { return "group_members" }
+func (GroupNickRow) TableName() string              { return "group_nick" }
 func (ConversationRow) TableName() string           { return "conversations" }
 func (ConversationMemberRow) TableName() string     { return "conversation_members" }
 func (MessageRow) TableName() string                { return "messages" }

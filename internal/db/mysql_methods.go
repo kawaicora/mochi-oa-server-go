@@ -818,14 +818,16 @@ type groupMemberListRow struct {
 	MutedUntil *time.Time `gorm:"column:muted_until"`
 	Username   *string    `gorm:"column:username"`
 	Nick       *string    `gorm:"column:nick"`
+	GroupNick  *string    `gorm:"column:group_nick"`
 }
 
-// GetGroupMembers 列群成员（联用户）。
+// GetGroupMembers 列群成员（联用户 + 群昵称）。群内个人昵称优先于用户全局昵称。
 func (s *MySqlStore) GetGroupMembers(ctx context.Context, groupID int64) ([]types.GroupMember, error) {
 	rows := []groupMemberListRow{}
 	if err := s.gorm.WithContext(ctx).Table("group_members m").
-		Select("m.group_id, m.user_id, m.role, m.joined_at, m.muted_until, u.username, u.nick").
+		Select("m.group_id, m.user_id, m.role, m.joined_at, m.muted_until, u.username, u.nick, gn.nick AS group_nick").
 		Joins("LEFT JOIN users u ON u.id = m.user_id").
+		Joins("LEFT JOIN group_nick gn ON gn.group_id = m.group_id AND gn.user_id = m.user_id").
 		Where("m.group_id = ?", groupID).
 		Order("m.joined_at ASC").
 		Scan(&rows).Error; err != nil {
@@ -837,6 +839,10 @@ func (s *MySqlStore) GetGroupMembers(ctx context.Context, groupID int64) ([]type
 			GroupID: r.GroupID, UserID: r.UserID, Role: r.Role, JoinedAt: toIso(r.JoinedAt),
 			Username: r.Username, Nick: r.Nick,
 		}
+		if r.GroupNick != nil && strings.TrimSpace(*r.GroupNick) != "" {
+			gn := strings.TrimSpace(*r.GroupNick)
+			m.Nick = &gn
+		}
 		if r.MutedUntil != nil && !r.MutedUntil.IsZero() {
 			iso := toIso(*r.MutedUntil)
 			m.MutedUntil = &iso
@@ -844,6 +850,50 @@ func (s *MySqlStore) GetGroupMembers(ctx context.Context, groupID int64) ([]type
 		out = append(out, m)
 	}
 	return out, nil
+}
+
+// UpsertGroupNick 写入成员群内昵称；空串清除自定义昵称（删行，回落全局昵称）。
+func (s *MySqlStore) UpsertGroupNick(ctx context.Context, groupID, userID int64, nick string) error {
+	nick = strings.TrimSpace(nick)
+	if nick == "" {
+		return s.gorm.WithContext(ctx).Table("group_nick").
+			Where("group_id = ? AND user_id = ?", groupID, userID).
+			Delete(nil).Error
+	}
+	row := types.GroupNickRow{
+		GroupID: groupID, UserID: userID, Nick: nick, UpdatedAt: time.Now().UTC(),
+	}
+	return s.gorm.WithContext(ctx).Save(&row).Error
+}
+
+// GetGroupNick 取成员群内昵称；无记录返回 nil。
+func (s *MySqlStore) GetGroupNick(ctx context.Context, groupID, userID int64) (*string, error) {
+	var nick string
+	err := s.gorm.WithContext(ctx).Table("group_nick").
+		Select("nick").
+		Where("group_id = ? AND user_id = ?", groupID, userID).
+		Take(&nick).Error
+	if gormNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &nick, nil
+}
+
+// RenameGroup 修改群名。
+func (s *MySqlStore) RenameGroup(ctx context.Context, groupID int64, name string) error {
+	res := s.gorm.WithContext(ctx).Table("`groups`").
+		Where("id = ?", groupID).
+		Updates(map[string]any{"name": name})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return &NotFoundError{Msg: "group not found"}
+	}
+	return nil
 }
 
 // GetUserGroups 取用户所在群。

@@ -456,6 +456,12 @@ type Store interface {
 	SetGroupOwner(ctx context.Context, groupID, ownerID int64) error
 	DeleteGroup(ctx context.Context, groupID int64) error
 	GetGroupMembers(ctx context.Context, groupID int64) ([]types.GroupMember, error)
+	// UpsertGroupNick 写入/更新成员在某群的个人昵称；nick 为空串时删除自定义昵称记录。
+	UpsertGroupNick(ctx context.Context, groupID, userID int64, nick string) error
+	// GetGroupNick 取成员在某群的个人昵称；无记录返回 nil。
+	GetGroupNick(ctx context.Context, groupID, userID int64) (*string, error)
+	// RenameGroup 修改群名。
+	RenameGroup(ctx context.Context, groupID int64, name string) error
 	GetUserGroups(ctx context.Context, userID int64) ([]types.Group, error)
 
 	// ---- 对话 ----
