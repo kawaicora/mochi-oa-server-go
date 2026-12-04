@@ -526,6 +526,7 @@ func Register(c Ctx) {
 			if u != nil {
 				msg.Avatar = u.Avatar
 			}
+			msg.Type = "group"
 
 			// 更新该群所有成员的会话列表（最新消息/预览/未读）
 			members, err := store.GetGroupMembers(ctx, groupId)
