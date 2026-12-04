@@ -915,6 +915,9 @@ type ChatMessage struct {
 	Content        string `json:"content"`
 	FileID         string `json:"fileId,omitempty"`
 	Ts             int64  `json:"ts"`
+	// Mentions 被 @ 的用户 id 列表；MentionAll 标记 @全体成员。
+	Mentions  []int64 `json:"mentions,omitempty"`
+	MentionAll bool   `json:"mentionAll,omitempty"`
 }
 
 // FileRecord 上传文件记录。

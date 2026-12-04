@@ -47,10 +47,12 @@ type Ctx struct {
 // ---- 请求体结构（对应 TS 各 handler 的 data 解构） ----
 
 type chatSendReq struct {
-	GroupID *int64  `json:"groupId"`
-	Kind    *string `json:"kind"`
-	Content *string `json:"content"`
-	Text    *string `json:"text"`
+	GroupID    *int64  `json:"groupId"`
+	Kind       *string `json:"kind"`
+	Content    *string `json:"content"`
+	Text       *string `json:"text"`
+	Mentions   []int64 `json:"mentions"`
+	MentionAll bool    `json:"mentionAll"`
 }
 
 type chatHistoryReq struct {
@@ -60,10 +62,12 @@ type chatHistoryReq struct {
 }
 
 type dmSendReq struct {
-	ToUserID *int64  `json:"toUserId"`
-	Kind     *string `json:"kind"`
-	Content  *string `json:"content"`
-	Text     *string `json:"text"`
+	ToUserID   *int64  `json:"toUserId"`
+	Kind       *string `json:"kind"`
+	Content    *string `json:"content"`
+	Text       *string `json:"text"`
+	Mentions   []int64 `json:"mentions"`
+	MentionAll bool    `json:"mentionAll"`
 }
 
 type dmHistoryReq struct {
@@ -180,6 +184,41 @@ func decorateMsg(cfg *config.ServerConfig, msg *types.ChatMessage) {
 // isText 校验文本内容：非空、trim 后长度>0、总长≤4000。
 func isText(v string) bool {
 	return len(strings.TrimSpace(v)) > 0 && len(v) <= 4000
+}
+
+// memberIDSet 群成员 id 集合，用于校验 mention 命中的都是本群成员。
+func memberIDSet(members []types.GroupMember) map[int64]struct{} {
+	set := make(map[int64]struct{}, len(members))
+	for _, mem := range members {
+		set[mem.UserID] = struct{}{}
+	}
+	return set
+}
+
+// sanitizeMentions mention 收敛：去重、过滤掉非成员 id；为空时返回 nil。
+func sanitizeMentions(req []int64, allowed map[int64]struct{}) []int64 {
+	if len(req) == 0 {
+		return nil
+	}
+	seen := make(map[int64]struct{}, len(req))
+	out := make([]int64, 0, len(req))
+	for _, id := range req {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := allowed[id]; !ok {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // isKind 校验消息种类。
@@ -497,6 +536,9 @@ func Register(c Ctx) {
 					_ = store.TouchConversation(ctx, conv.ID, mem.UserID, previewOf(kind, *content), auth.ID)
 				}
 			}
+			// mention 收敛：去重，且只保留本群成员 id（@ 非成员不生效）
+			msg.Mentions = sanitizeMentions(req.Mentions, memberIDSet(members))
+			msg.MentionAll = req.MentionAll
 			// 群内其他成员收一份；发送方经自己的 userRoom 收一份（避免双份）
 			decorateMsg(cfg, msg)
 			_ = srv.EmitToSkip(util.GroupRoom(groupId), "chat:message", msg, conn.ID())
