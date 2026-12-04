@@ -28,9 +28,9 @@ import (
 
 	"mochi-oa-server-go/internal/config"
 	"mochi-oa-server-go/internal/db"
-	"mochi-oa-server-go/internal/handlers/asset"
 	"mochi-oa-server-go/internal/handlers/advance"
 	"mochi-oa-server-go/internal/handlers/approval"
+	"mochi-oa-server-go/internal/handlers/asset"
 	"mochi-oa-server-go/internal/handlers/attendance"
 	"mochi-oa-server-go/internal/handlers/auth"
 	"mochi-oa-server-go/internal/handlers/checkin"
@@ -132,6 +132,7 @@ func main() {
 	mux.Handle(cfg.Path+"/", srv)
 
 	// ---- 7. HTTP 路由模块（files / reset-pwd / afdian） ----
+	apphttp.RegisterIndexHandler(mux, store, cfg, srv)
 	apphttp.RegisterUploadRoutes(mux, store, cfg, srv)
 	apphttp.RegisterResetPwd(mux, store, srv, cfg)
 	apphttp.RegisterAfdianRoutes(mux, store, cfg)
