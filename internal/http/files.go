@@ -566,27 +566,23 @@ func (h *filesHandler) saveAndRespond(w http.ResponseWriter, originalName, mime 
 		existing = nil
 	}
 
-	// 命中且实体字节存在：新建引用记录。除字节来自实体外，文件名/mime/size/URL 全部按本次上传存储；
-	// 下载时用引用记录的路径与展示名，返回实体字节（99.3）。
+	// 命中且实体字节存在：新建引用记录。字节来自实体；同哈希即同一内容，
+	// 文件名与 URL 直接沿用实体，不再按库内占用加 _1/_2 后缀——重复发送同一文件时
+	// 返回同样的文件名与地址，接收端同名同内容即可直接复用本地副本。
 	if existing != nil {
 		physical := existing
-		name := sanitizeName(originalName)
-		if name == "file" {
-			name = physical.Filename
-		}
-		// 同名已被历史记录占用时按库内记录名加 _1、_2… 后缀，保证每条记录的文件名/URL 互不相同。
-		name = h.uniqueRecordName(ctx, name)
+		name := physical.Filename
+		refURL := physical.URL
 		refUUID := newUUID()
-		refURL := localRelativeURL(name, companyKey, relativeDir)
 		ref, err := h.store.SaveFile(ctx, db.SaveFileInput{
 			UUID:        refUUID,
 			Filename:    name,
-			Mime:        mime,
-			Size:        int64(len(buf)),
-			Storage:     physical.Storage,
-			URL:         refURL,
-			Hash:        hash,
-			UsingFileID: physical.UUID,
+			Mime:         physical.Mime,
+			Size:         physical.Size,
+			Storage:      physical.Storage,
+			URL:          refURL,
+			Hash:         hash,
+			UsingFileID:  physical.UUID,
 		})
 		if err != nil {
 			logger.Error("http/files", "引用文件记录入库失败", "error", err.Error())
@@ -597,7 +593,7 @@ func (h *filesHandler) saveAndRespond(w http.ResponseWriter, originalName, mime 
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok": true, "uuid": ref.UUID,
 			"filename": name, "fileName": name,
-			"mime": mime, "size": int64(len(buf)),
+			"mime": ref.Mime, "size": ref.Size,
 			"url": pubUrl(h.cfg, ref.URL),
 		})
 		return
