@@ -124,6 +124,8 @@ type MessageRow struct {
 	Kind           string     `db:"kind" gorm:"type:enum('text','image','file','video','audio','folder','proxy_card','expense_card','advance_card','attendance_card');not null;default:text"` // text|image|video|audio|file|folder|proxy_card|expense_card|advance_card|attendance_card
 	Content        string     `db:"content" gorm:"type:text;not null"`
 	FileID         string     `db:"file_id" gorm:"type:char(36);index"` // 关联文件记录 UUID；文本/文件夹消息为空
+	EmojiKey       string     `db:"emoji_key" gorm:"type:varchar(64);index"` // 自定义表情 key；非表情消息为空
+	EmojiPacketID  string     `db:"emoji_packet_id" gorm:"type:varchar(64);index"` // 所属表情包 id；非表情消息为空
 	DeletedAt      *time.Time `db:"deleted_at" gorm:"type:datetime(3)"`  // 软删除标记
 	CreatedAt      time.Time  `db:"created_at" gorm:"type:datetime;not null"`
 }
@@ -771,6 +773,8 @@ func (AssetRow) TableName() string                  { return "assets" }
 func (AssetFlowRow) TableName() string              { return "asset_flows" }
 func (JobRow) TableName() string                    { return "jobs" }
 func (DeviceAssetRow) TableName() string            { return "device_assets" }
+func (EmojiPacketRow) TableName() string           { return "emoji_packets" }
+func (EmojiRow) TableName() string                  { return "emojis" }
 
 // ==================== 负载 struct（序列化给客户端，对应 types.ts） ====================
 
@@ -934,7 +938,10 @@ type ChatMessage struct {
 	Kind           string `json:"kind"`
 	Content        string `json:"content"`
 	FileID         string `json:"fileId,omitempty"`
-	Ts             int64  `json:"ts"`
+	// 自定义表情引用：EmojiKey + EmojiPacketID 定位服务端表情；缺失时回退按普通图片 URL 渲染。
+	EmojiKey      string `json:"emojiKey,omitempty"`
+	EmojiPacketID string `json:"emojiPacketId,omitempty"`
+	Ts            int64  `json:"ts"`
 	// Mentions 被 @ 的用户 id 列表；MentionAll 标记 @全体成员。
 	Mentions  []int64 `json:"mentions,omitempty"`
 	MentionAll bool   `json:"mentionAll,omitempty"`
@@ -951,6 +958,64 @@ type FileRecord struct {
 	Hash        string `json:"hash,omitempty"`
 	UsingFileID string `json:"usingFileId,omitempty"`
 	CreatedAt   string `json:"createdAt"`
+}
+
+// EmojiPacketRow 对应 emoji_packets 表（表情包：收藏包或 zip 表情包）。
+// 包级 checksum（zip 整包 sha256）用于安装前去重：命中则跳过并直接返回已有包。
+type EmojiPacketRow struct {
+	ID         int64     `db:"id" gorm:"primaryKey;autoIncrement;type:bigint unsigned;not null"`
+	UserID     int64     `db:"user_id" gorm:"index;type:bigint unsigned;not null"`
+	PacketID   string    `db:"packet_id" gorm:"uniqueIndex;type:varchar(64);not null"`
+	PacketName string    `db:"packet_name" gorm:"type:varchar(128);not null;default:''"`
+	Source     string    `db:"source" gorm:"type:enum('favorite','package');not null;default:favorite"`
+	Checksum   string    `db:"checksum" gorm:"type:char(64);index"`
+	EmojiCount int64     `db:"emoji_count" gorm:"type:bigint unsigned;not null;default:0"`
+	CreatedAt  time.Time `db:"created_at" gorm:"type:datetime;not null"`
+}
+
+// EmojiRow 对应 emojis 表（自定义表情收藏/表情包）。
+// 磁盘文件落在 <File.Dir>/emoji/<PacketID>/<Filename>，URL 复用 /files/ 静态下载。
+type EmojiRow struct {
+	ID         int64     `db:"id" gorm:"primaryKey;autoIncrement;type:bigint unsigned;not null"`
+	UserID     int64     `db:"user_id" gorm:"index;type:bigint unsigned;not null"`
+	PacketID   string    `db:"packet_id" gorm:"index;type:varchar(64);not null"`
+	PacketName string    `db:"packet_name" gorm:"type:varchar(128);not null;default:''"`
+	EmojiKey   string    `db:"emoji_key" gorm:"type:varchar(64);not null"`
+	Filename   string    `db:"filename" gorm:"type:varchar(255);not null"`
+	URL        string    `db:"url" gorm:"type:varchar(512);not null"`
+	Mime       string    `db:"mime" gorm:"type:varchar(128);not null;default:''"`
+	Size       int64     `db:"size" gorm:"type:bigint unsigned;not null;default:0"`
+	Hash       string    `db:"hash" gorm:"type:char(64);index"`
+	Source     string    `db:"source" gorm:"type:enum('favorite','package');not null;default:favorite"` // favorite=单张收藏 package=zip 表情包
+	CreatedAt  time.Time `db:"created_at" gorm:"type:datetime;not null"`
+}
+
+// EmojiItem 单个表情对外结构。
+type EmojiItem struct {
+	ID       int64  `json:"id"`
+	Key      string `json:"key"`
+	Filename string `json:"filename"`
+	URL      string `json:"url"`
+	Mime     string `json:"mime"`
+	Size     int64  `json:"size"`
+}
+
+// EmojiPacket 表情包（收藏包或 zip 表情包）分组对外结构。
+type EmojiPacket struct {
+	PacketID   string      `json:"packetId"`
+	PacketName string     `json:"packetName"`
+	Source     string      `json:"source"`
+	Emojis     []EmojiItem `json:"emojis"`
+}
+
+// EmojiInput 入库前的单个表情（由收藏复制或 zip 解压解析得到）。
+type EmojiInput struct {
+	Key      string
+	Filename string
+	URL      string
+	Mime     string
+	Size     int64
+	Hash     string
 }
 
 // Friend 好友。

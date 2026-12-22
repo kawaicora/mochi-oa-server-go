@@ -14,6 +14,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -346,6 +347,36 @@ func hwArray(m map[string]any, key string) []any {
 	return nil
 }
 
+// numStr 把上报的数值字段（JSON 数字反序列化为 float64，也兼容 int/int64/字符串）
+// 转成去小数的整数字符串；取不到或为 0 时返回 ""。用于内存总量等字节量落库。
+func numStr(v any) string {
+	switch t := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return strings.TrimSpace(t)
+	case float64:
+		if t <= 0 {
+			return ""
+		}
+		return strconv.FormatInt(int64(t), 10)
+	case int:
+		if t <= 0 {
+			return ""
+		}
+		return strconv.Itoa(t)
+	case int64:
+		if t <= 0 {
+			return ""
+		}
+		return strconv.FormatInt(t, 10)
+	case json.Number:
+		return strings.TrimSpace(t.String())
+	default:
+		return ""
+	}
+}
+
 // recordDeviceAsset 把上报设备按稳定机器码记入 device_assets 历史；无机器码或无 store 时静默跳过。
 // 机器码由客户端基于主板 ID/SN + CPU 标识混合哈希生成；这里只做透传落库与摘要归并。
 func recordDeviceAsset(st db.Store, info any, deviceID, username, ip, osName string) {
@@ -370,7 +401,7 @@ func recordDeviceAsset(st db.Store, info any, deviceID, username, ip, osName str
 		Hostname:    strOf(m["hostname"]),
 		OS:          osName,
 		Board:       board,
-		MEM:         strOf(m["totalMem"]),
+		MEM:         numStr(m["totalMem"]),
 		CPUs:        hwArray(m, "cpu"),
 		GPUs:        hwArray(m, "gpus"),
 		MACs:        collectMACs(m),

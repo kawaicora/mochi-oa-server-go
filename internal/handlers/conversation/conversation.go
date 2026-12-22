@@ -47,31 +47,37 @@ type Ctx struct {
 // ---- 请求体结构（对应 TS 各 handler 的 data 解构） ----
 
 type chatSendReq struct {
-	GroupID    *int64  `json:"groupId"`
-	Kind       *string `json:"kind"`
-	Content    *string `json:"content"`
-	Text       *string `json:"text"`
-	Mentions   []int64 `json:"mentions"`
-	MentionAll bool    `json:"mentionAll"`
+	GroupID       *int64  `json:"groupId"`
+	Kind          *string `json:"kind"`
+	Content       *string `json:"content"`
+	Text          *string `json:"text"`
+	Mentions      []int64 `json:"mentions"`
+	MentionAll    bool    `json:"mentionAll"`
+	EmojiKey      string  `json:"emojiKey"`
+	EmojiPacketID string  `json:"emojiPacketId"`
 }
 
 type chatHistoryReq struct {
 	GroupID  *int64 `json:"groupId"`
+	BeforeID *int64 `json:"beforeId"`
 	BeforeTs *int64 `json:"beforeTs"`
 	Limit    *int64 `json:"limit"`
 }
 
 type dmSendReq struct {
-	ToUserID   *int64  `json:"toUserId"`
-	Kind       *string `json:"kind"`
-	Content    *string `json:"content"`
-	Text       *string `json:"text"`
-	Mentions   []int64 `json:"mentions"`
-	MentionAll bool    `json:"mentionAll"`
+	ToUserID      *int64  `json:"toUserId"`
+	Kind          *string `json:"kind"`
+	Content       *string `json:"content"`
+	Text          *string `json:"text"`
+	Mentions      []int64 `json:"mentions"`
+	MentionAll    bool    `json:"mentionAll"`
+	EmojiKey      string  `json:"emojiKey"`
+	EmojiPacketID string  `json:"emojiPacketId"`
 }
 
 type dmHistoryReq struct {
 	WithUserID *int64 `json:"withUserId"`
+	BeforeID   *int64 `json:"beforeId"`
 	BeforeTs   *int64 `json:"beforeTs"`
 	Limit      *int64 `json:"limit"`
 }
@@ -511,7 +517,7 @@ func Register(c Ctx) {
 				return
 			}
 			fileID := resolveFileID(ctx, store, kind, raw, *content)
-			msg, err := store.SaveMessage(ctx, conv.ID, auth.ID, kind, *content, fileID)
+			msg, err := store.SaveMessage(ctx, conv.ID, auth.ID, kind, *content, fileID, req.EmojiKey, req.EmojiPacketID)
 			if err != nil {
 				logger.Error(module, "SaveMessage 失败", "error", err)
 				ack(util.Fail("服务器错误"))
@@ -575,9 +581,9 @@ func Register(c Ctx) {
 				ack(util.Fail("不在群中"))
 				return
 			}
-			beforeTs := int64(0)
-			if req.BeforeTs != nil {
-				beforeTs = *req.BeforeTs
+			beforeID := int64(0)
+			if req.BeforeID != nil {
+				beforeID = *req.BeforeID
 			}
 			limit := int64(50)
 			if req.Limit != nil {
@@ -595,7 +601,7 @@ func Register(c Ctx) {
 				ack(util.Fail("服务器错误"))
 				return
 			}
-			msgs, err := store.ListMessages(ctx, conv.ID, beforeTs, limit)
+			msgs, err := store.ListMessages(ctx, conv.ID, beforeID, limit)
 			if err != nil {
 				logger.Error(module, "ListMessages 失败", "error", err)
 				ack(util.Fail("服务器错误"))
@@ -679,7 +685,7 @@ func Register(c Ctx) {
 				return
 			}
 			fileID := resolveFileID(ctx, store, kind, raw, *content)
-			msg, err := store.SaveMessage(ctx, conv.ID, auth.ID, kind, *content, fileID)
+			msg, err := store.SaveMessage(ctx, conv.ID, auth.ID, kind, *content, fileID, req.EmojiKey, req.EmojiPacketID)
 			if err != nil {
 				logger.Error(module, "SaveMessage 失败", "error", err)
 				ack(util.Fail("服务器错误"))
@@ -726,9 +732,9 @@ func Register(c Ctx) {
 				ack(util.Fail("参数不合法"))
 				return
 			}
-			beforeTs := int64(0)
-			if req.BeforeTs != nil {
-				beforeTs = *req.BeforeTs
+			beforeID := int64(0)
+			if req.BeforeID != nil {
+				beforeID = *req.BeforeID
 			}
 			limit := int64(50)
 			if req.Limit != nil {
@@ -746,7 +752,7 @@ func Register(c Ctx) {
 				ack(util.Fail("服务器错误"))
 				return
 			}
-			msgs, err := store.ListMessages(ctx, conv.ID, beforeTs, limit)
+			msgs, err := store.ListMessages(ctx, conv.ID, beforeID, limit)
 			if err != nil {
 				logger.Error(module, "ListMessages 失败", "error", err)
 				ack(util.Fail("服务器错误"))

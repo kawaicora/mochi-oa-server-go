@@ -166,23 +166,32 @@ type savedLocal struct {
 	filename string
 }
 
+// prepareLocalPath 计算落盘目录、磁盘文件名与对外 URL（单传与分片合并共用，规则保持一致）。
+func prepareLocalPath(cfg *config.ServerConfig, originalName, companyKey, relativeDir string) (dir, diskName, relURL string, err error) {
+	root, err := filepath.Abs(cfg.File.Dir)
+	if err != nil {
+		return "", "", "", err
+	}
+	segments := buildSegments(companyKey, relativeDir)
+	dir = filepath.Join(append([]string{root}, segments...)...)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", "", "", err
+	}
+	diskName = uniqueDiskName(dir, sanitizeName(originalName))
+	rel := segmentsJoin(segments) + "/" + strings.ReplaceAll(urlQueryEscape(diskName), "%2F", "/")
+	return dir, diskName, "/files/" + rel, nil
+}
+
 // saveLocal 存储到本地磁盘：{dir}/{companyKey}/{relativeDir...}/{原始文件名}（1:1 对齐 saveLocal）。
 func saveLocal(cfg *config.ServerConfig, originalName string, buf []byte, companyKey, relativeDir string) (savedLocal, error) {
-	root, err := filepath.Abs(cfg.File.Dir)
+	dir, diskName, relURL, err := prepareLocalPath(cfg, originalName, companyKey, relativeDir)
 	if err != nil {
 		return savedLocal{}, err
 	}
-	segments := buildSegments(companyKey, relativeDir)
-	dir := filepath.Join(append([]string{root}, segments...)...)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return savedLocal{}, err
-	}
-	diskName := uniqueDiskName(dir, sanitizeName(originalName))
 	if err := os.WriteFile(filepath.Join(dir, diskName), buf, 0o644); err != nil {
 		return savedLocal{}, err
 	}
-	rel := segmentsJoin(segments) + "/" + strings.ReplaceAll(urlQueryEscape(diskName), "%2F", "/")
-	return savedLocal{storage: "local", url: "/files/" + rel, filename: diskName}, nil
+	return savedLocal{storage: "local", url: relURL, filename: diskName}, nil
 }
 
 // segmentsJoin 用 "/" 拼接段（filepath.Join 在 Windows 用反斜杠，URL 需要正斜杠）。
@@ -640,7 +649,7 @@ func (h *filesHandler) uploadChunk(w http.ResponseWriter, r *http.Request) {
 	}
 	// 单块上限 = max(4MB, maxBytes/4)（对齐 TS multer 限制；合并时再校验总量）。
 	chunkMax := h.cfg.File.MaxBytes / 4
-	if min := int64(4 * 1024 * 1024); chunkMax < min {
+	if min := int64(5 * 1024 * 1024); chunkMax < min {
 		chunkMax = min
 	}
 	if err := r.ParseMultipartForm(chunkMax); err != nil {
@@ -754,30 +763,135 @@ func (h *filesHandler) chunkComplete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	chunkDir := filepath.Join(h.cfg.File.Dir, ".chunks", d.UploadID)
-	var buf []byte
-	for i := int64(0); i < d.TotalChunks; i++ {
-		b, err := os.ReadFile(filepath.Join(chunkDir, strconv.FormatInt(i, 10)))
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": fmt.Sprintf("分块不完整，请先补传（%d）", d.TotalChunks)})
-			return
-		}
-		buf = append(buf, b...)
-	}
-	if len(buf) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "文件为空"})
-		return
-	}
 	mime := d.Mime
 	if mime == "" {
 		mime = "application/octet-stream"
 	}
-	// 合并成功后清理临时分片目录；删除失败不阻断应答，但要记日志（99.4 不静默吞错）。
+
+	// 最终落盘目录（与单传同一套目录/清洗规则）。
+	dir, _, _, dirErr := prepareLocalPath(h.cfg, d.Filename, company, d.RelativePath)
+	if dirErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "存储目录准备失败"})
+		return
+	}
+
+	// 流式合并：分片边读边追加到临时文件，同时算 SHA256、累计字节数；
+	// 不在内存里拼接整个文件，大文件（数 GB）不会因此 OOM。
+	tmpPath := filepath.Join(dir, ".merge-"+d.UploadID+".tmp")
+	tf, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "创建合并临时文件失败"})
+		return
+	}
+	hsh := sha256.New()
+	var size int64
+	for i := int64(0); i < d.TotalChunks; i++ {
+		cf, openErr := os.Open(filepath.Join(chunkDir, strconv.FormatInt(i, 10)))
+		if openErr != nil {
+			tf.Close()
+			os.Remove(tmpPath)
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": fmt.Sprintf("分块不完整，请先补传（%d）", d.TotalChunks)})
+			return
+		}
+		n, copyErr := io.Copy(io.MultiWriter(tf, hsh), cf)
+		cf.Close()
+		if copyErr != nil {
+			tf.Close()
+			os.Remove(tmpPath)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "合并分块失败"})
+			return
+		}
+		size += n
+	}
+	if closeErr := tf.Close(); closeErr != nil {
+		os.Remove(tmpPath)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "写盘失败"})
+		return
+	}
+	if size == 0 {
+		os.Remove(tmpPath)
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "文件为空"})
+		return
+	}
+	hash := hex.EncodeToString(hsh.Sum(nil))
+
+	// 合并完成后清理临时分片目录；删除失败不阻断应答，但要记日志（99.4 不静默吞错）。
 	defer func() {
 		if err := os.RemoveAll(chunkDir); err != nil {
 			logger.Warn("http/files", "清理临时分片目录失败", "uploadId", d.UploadID, "error", err.Error())
 		}
 	}()
-	h.saveAndRespond(w, d.Filename, mime, buf, company, d.RelativePath)
+
+	ctx := context.Background()
+	existing, ferr := h.store.FindFileByHash(ctx, hash)
+	if ferr != nil {
+		logger.Error("http/files", "按 hash 查库失败，按新文件落盘", "hash", hash, "error", ferr.Error())
+		existing = nil
+	}
+	if existing != nil && !h.entityPhysicalExists(existing) {
+		logger.Warn("http/files", "hash 命中但实体磁盘文件缺失，按新文件落盘", "entity", existing.UUID, "url", existing.URL)
+		existing = nil
+	}
+
+	if existing != nil {
+		// 命中且实体字节存在：复用实体，丢弃临时文件，新建引用记录。
+		os.Remove(tmpPath)
+		ref, err := h.store.SaveFile(ctx, db.SaveFileInput{
+			UUID:        newUUID(),
+			Filename:    existing.Filename,
+			Mime:        existing.Mime,
+			Size:        existing.Size,
+			Storage:     existing.Storage,
+			URL:         existing.URL,
+			Hash:        hash,
+			UsingFileID: existing.UUID,
+		})
+		if err != nil {
+			logger.Error("http/files", "引用文件记录入库失败", "error", err.Error())
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "存储失败"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "uuid": ref.UUID,
+			"filename": existing.Filename, "fileName": existing.Filename,
+			"mime": ref.Mime, "size": ref.Size,
+			"url": pubUrl(h.cfg, existing.URL),
+		})
+		return
+	}
+
+	// hash 未匹配：库内文件名去重后，磁盘再重名加后缀；临时文件原子改名到最终位置。
+	baseName := h.uniqueRecordName(ctx, sanitizeName(d.Filename))
+	diskName := uniqueDiskName(dir, baseName)
+	finalPath := filepath.Join(dir, diskName)
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		logger.Error("http/files", "合并文件落盘改名失败", "error", err.Error())
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "存储失败"})
+		return
+	}
+	segments := buildSegments(company, d.RelativePath)
+	relURL := "/files/" + segmentsJoin(segments) + "/" + strings.ReplaceAll(urlQueryEscape(diskName), "%2F", "/")
+	rec, err := h.store.SaveFile(ctx, db.SaveFileInput{
+		UUID:        newUUID(),
+		Filename:    diskName,
+		Mime:        mime,
+		Size:        size,
+		Storage:     "local",
+		URL:         relURL,
+		Hash:        hash,
+		UsingFileID: "",
+	})
+	if err != nil {
+		logger.Error("http/files", "文件记录入库失败", "error", err.Error())
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "存储失败"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "uuid": rec.UUID,
+		"filename": rec.Filename, "fileName": rec.Filename,
+		"mime": rec.Mime, "size": rec.Size,
+		"url": pubUrl(h.cfg, rec.URL),
+	})
 }
 
 // folderFiles 文件夹清单 GET /api/folder/files?path={companyKey}/{folderName}。

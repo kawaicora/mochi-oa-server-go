@@ -223,14 +223,16 @@ func (s *MySqlStore) ListConversations(ctx context.Context, userID int64, typ st
 // ==================== 消息 ====================
 
 // SaveMessage 落库一条消息。
-func (s *MySqlStore) SaveMessage(ctx context.Context, conversationID, fromID int64, kind, content, fileID string) (*types.ChatMessage, error) {
+func (s *MySqlStore) SaveMessage(ctx context.Context, conversationID, fromID int64, kind, content, fileID, emojiKey, emojiPacketID string) (*types.ChatMessage, error) {
 	row := map[string]any{
-		"conversation_id": conversationID,
-		"from_id":         fromID,
-		"kind":            kind,
-		"content":         content,
-		"file_id":         fileID,
-		"created_at":      time.Now().UTC(),
+		"conversation_id":    conversationID,
+		"from_id":            fromID,
+		"kind":               kind,
+		"content":            content,
+		"file_id":            fileID,
+		"emoji_key":          emojiKey,
+		"emoji_packet_id":    emojiPacketID,
+		"created_at":         time.Now().UTC(),
 	}
 	if err := s.gorm.WithContext(ctx).Table("messages").Create(row).Error; err != nil {
 		return nil, err
@@ -244,8 +246,8 @@ func (s *MySqlStore) SaveMessage(ctx context.Context, conversationID, fromID int
 	return s.GetMessage(ctx, conversationID, strconv.FormatInt(id, 10))
 }
 
-// ListMessages 拉取消息（最新在前，排除软删；beforeTs 分页）。
-func (s *MySqlStore) ListMessages(ctx context.Context, conversationID, beforeTs, limit int64) ([]types.ChatMessage, error) {
+// ListMessages 拉取消息（最新在前，排除软删；beforeID 为上一批最旧消息的自增 id，按 id 游标分页）。
+func (s *MySqlStore) ListMessages(ctx context.Context, conversationID, beforeID, limit int64) ([]types.ChatMessage, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -255,18 +257,19 @@ func (s *MySqlStore) ListMessages(ctx context.Context, conversationID, beforeTs,
 	}
 	q := s.gorm.WithContext(ctx).Table("messages").
 		Where("conversation_id = ? AND deleted_at IS NULL", conversationID)
-	if beforeTs > 0 {
-		q = q.Where("created_at < ?", beforeTs)
+	if beforeID > 0 {
+		q = q.Where("id < ?", beforeID)
 	}
 	rows := []types.MessageRow{}
-	if err := q.Order("created_at DESC").Limit(int(limit)).Find(&rows).Error; err != nil {
+	if err := q.Order("id DESC").Limit(int(limit)).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := []types.ChatMessage{}
 	for _, r := range rows {
 		out = append(out, types.ChatMessage{
 			ID: fmt.Sprintf("%d", r.ID), ConversationID: r.ConversationID, Type: typ, FromID: r.FromID,
-			Nick: "", Kind: r.Kind, Content: r.Content, FileID: r.FileID, Ts: r.CreatedAt.UnixMilli(),
+			Nick: "", Kind: r.Kind, Content: r.Content, FileID: r.FileID,
+		EmojiKey: r.EmojiKey, EmojiPacketID: r.EmojiPacketID, Ts: r.CreatedAt.UnixMilli(),
 		})
 	}
 	return out, nil
@@ -294,7 +297,8 @@ func (s *MySqlStore) GetMessage(ctx context.Context, conversationID int64, messa
 	}
 	return &types.ChatMessage{
 		ID: fmt.Sprintf("%d", r.ID), ConversationID: r.ConversationID, Type: typ, FromID: r.FromID,
-		Nick: "", Kind: r.Kind, Content: r.Content, FileID: r.FileID, Ts: r.CreatedAt.UnixMilli(),
+		Nick: "", Kind: r.Kind, Content: r.Content, FileID: r.FileID,
+		EmojiKey: r.EmojiKey, EmojiPacketID: r.EmojiPacketID, Ts: r.CreatedAt.UnixMilli(),
 	}, nil
 }
 
@@ -316,7 +320,8 @@ func (s *MySqlStore) FindOwnMessageByContent(ctx context.Context, conversationID
 	}
 	return &types.ChatMessage{
 		ID: fmt.Sprintf("%d", r.ID), ConversationID: r.ConversationID, Type: typ, FromID: r.FromID,
-		Nick: "", Kind: r.Kind, Content: r.Content, FileID: r.FileID, Ts: r.CreatedAt.UnixMilli(),
+		Nick: "", Kind: r.Kind, Content: r.Content, FileID: r.FileID,
+		EmojiKey: r.EmojiKey, EmojiPacketID: r.EmojiPacketID, Ts: r.CreatedAt.UnixMilli(),
 	}, nil
 }
 
@@ -338,7 +343,8 @@ func (s *MySqlStore) FindOwnMessageByContentGlobal(ctx context.Context, userID i
 	}
 	return &types.ChatMessage{
 		ID: fmt.Sprintf("%d", r.ID), ConversationID: r.ConversationID, Type: typ, FromID: r.FromID,
-		Nick: "", Kind: r.Kind, Content: r.Content, FileID: r.FileID, Ts: r.CreatedAt.UnixMilli(),
+		Nick: "", Kind: r.Kind, Content: r.Content, FileID: r.FileID,
+		EmojiKey: r.EmojiKey, EmojiPacketID: r.EmojiPacketID, Ts: r.CreatedAt.UnixMilli(),
 	}, nil
 }
 

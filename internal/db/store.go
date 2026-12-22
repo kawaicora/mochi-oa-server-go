@@ -494,8 +494,8 @@ type Store interface {
 	ListConversations(ctx context.Context, userID int64, typ string) ([]types.ConversationItem, error)
 
 	// ---- 消息 ----
-	SaveMessage(ctx context.Context, conversationID, fromID int64, kind, content, fileID string) (*types.ChatMessage, error)
-	ListMessages(ctx context.Context, conversationID, beforeTs int64, limit int64) ([]types.ChatMessage, error)
+	SaveMessage(ctx context.Context, conversationID, fromID int64, kind, content, fileID, emojiKey, emojiPacketID string) (*types.ChatMessage, error)
+	ListMessages(ctx context.Context, conversationID, beforeID int64, limit int64) ([]types.ChatMessage, error)
 	GetMessage(ctx context.Context, conversationID int64, messageID string) (*types.ChatMessage, error)
 	FindOwnMessageByContent(ctx context.Context, conversationID, userID int64, content string) (*types.ChatMessage, error)
 	FindOwnMessageByContentGlobal(ctx context.Context, userID int64, content string) (*types.ChatMessage, error)
@@ -513,6 +513,29 @@ type Store interface {
 	GetFileByURL(ctx context.Context, fileURL string) (*types.FileRecord, error)
 	FindFileByHash(ctx context.Context, hash string) (*types.FileRecord, error)
 	FilenameExists(ctx context.Context, filename string) (bool, error)
+
+	// ---- 自定义表情 ----
+	// ListEmojiPackets 返回当前用户的表情包（收藏包 + 已安装 zip 包），按包分组。
+	ListEmojiPackets(ctx context.Context, userID int64) ([]types.EmojiPacket, error)
+	// FindPacketByChecksum 按用户 + zip 整包 checksum 查已安装包；未命中返回 nil。
+	FindPacketByChecksum(ctx context.Context, userID int64, checksum string) (*types.EmojiPacketRow, error)
+	// CreatePacket 新建表情包记录，返回落库后的包（含自增 id）。
+	CreatePacket(ctx context.Context, in types.EmojiPacketRow) (*types.EmojiPacketRow, error)
+	// GetPacket 按 packet_id 取包记录。
+	GetPacket(ctx context.Context, packetID string) (*types.EmojiPacketRow, error)
+	// SetPacketCount 更新包内表情计数。
+	SetPacketCount(ctx context.Context, packetID string, count int64) error
+	// FindEmojiByHash 按用户 + 包 + 内容 hash 查已有表情；未命中返回 nil, false。
+	FindEmojiByHash(ctx context.Context, userID int64, packetID, hash string) (*types.EmojiItem, bool, error)
+	// UpsertEmoji 入库单条表情：同包按 hash 去重，命中返回已有记录；key 占用时追加后缀。
+	// 磁盘复制由 handler 完成，本方法只写 DB。
+	UpsertEmoji(ctx context.Context, userID int64, packetID, packetName, source string, in types.EmojiInput) (*types.EmojiItem, error)
+	// CountEmojis 更新包内表情计数。
+	CountEmojis(ctx context.Context, packetID string) (int64, error)
+	// DeleteEmoji 删除单条表情（仅本人），返回是否命中。
+	DeleteEmoji(ctx context.Context, userID int64, emojiID int64) (bool, error)
+	// DeleteEmojiPackage 删除整包及其表情（仅本人），返回删除表情条数。
+	DeleteEmojiPackage(ctx context.Context, userID int64, packetID string) (int64, error)
 
 	// ---- 好友 ----
 	AddFriend(ctx context.Context, a, b int64) error

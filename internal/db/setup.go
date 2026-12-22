@@ -109,6 +109,8 @@ func (s *MySqlStore) autoMigrateTables(ctx context.Context) error {
 		&types.AssetFlowRow{},
 		&types.JobRow{},
 		&types.DeviceAssetRow{},
+		&types.EmojiPacketRow{},
+		&types.EmojiRow{},
 	}
 	if err := s.gorm.WithContext(ctx).AutoMigrate(models...); err != nil {
 		logger.Error("db", "自动建表失败", "error", err.Error())

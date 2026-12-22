@@ -71,16 +71,31 @@ func (s *MySqlStore) UpsertDeviceAsset(ctx context.Context, in UpsertDeviceAsset
 	var row types.DeviceAssetRow
 	err := s.gorm.WithContext(ctx).Where("machine_code = ?", code).First(&row).Error
 	if err == nil {
+		// 身份/系统段（hostname/os/board）两条链路都会带，可直接覆盖；
+		// 硬件摘要段仅在本次输入非空时刷新——登录链路只登记身份与历史，不采集硬件，
+		// 空值若无条件覆盖会把被控端上报链路落库的内存/CPU/GPU/MAC/磁盘/网卡摘要冲掉。
 		updates := map[string]any{
-			"hostname":     in.Hostname,
-			"os":           in.OS,
-			"board":        in.Board,
-			"mem":          in.MEM,
-			"cpus":         marshalJSON(in.CPUs),
-			"gpus":         marshalJSON(in.GPUs),
-			"macs":         marshalJSON(in.MACs),
-			"disk_list":    marshalJSON(in.DiskList),
-			"net_devices":  marshalJSON(in.NetDevices),
+			"hostname": in.Hostname,
+			"os":       in.OS,
+			"board":    in.Board,
+		}
+		if in.MEM != "" {
+			updates["mem"] = in.MEM
+		}
+		if len(in.CPUs) > 0 {
+			updates["cpus"] = marshalJSON(in.CPUs)
+		}
+		if len(in.GPUs) > 0 {
+			updates["gpus"] = marshalJSON(in.GPUs)
+		}
+		if len(in.MACs) > 0 {
+			updates["macs"] = marshalJSON(in.MACs)
+		}
+		if len(in.DiskList) > 0 {
+			updates["disk_list"] = marshalJSON(in.DiskList)
+		}
+		if len(in.NetDevices) > 0 {
+			updates["net_devices"] = marshalJSON(in.NetDevices)
 		}
 		if in.RecordHistory {
 			updates["login_history"] = appendLoginHistory(row.LoginHistory, in.UserID, in.Username, in.LoginIP, time.Now())
