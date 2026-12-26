@@ -133,17 +133,27 @@ type ServerConfig struct {
 	Proxy ProxyConfig
 }
 
-// ProxyServerEntry 是 .env PROXY_SERVERS 里配置的一个附加出网代理服务器（host:port:user:pass）。
+// ProxyServerEntry 是 .env PROXY_SERVERS JSON 数组里配置的一个附加出网代理服务器。
 // 服务端自身出网代理（HTTP/SOCKS5 监听）总是作为代理列表第一项，其余来自 PROXY_SERVERS。
+// 每个条目 = 代理服务器连接地址 + 第三方开户/删号 API 地址；账号由服务端调第三方 API 开通后落库，再下发客户端。
 type ProxyServerEntry struct {
-	Host string
-	Port int
-	User string
-	Pass string // 仅服务端内部/校验用；下发客户端列表时绝不带出明文密码
+	Name      string `json:"name"`
+	Host      string `json:"host"`
+	Port      int    `json:"port"`
+	Type      string `json:"type"` // http | socks5
+	User      string `json:"user"`
+	Password  string `json:"password"`
+	APIBase   string `json:"apiBase"`     // 第三方代理 API 根地址
+	APIKey    string `json:"apiKey"`      // 调用第三方 API 的鉴权密钥
+	CreateAPI string `json:"createAccountApi"` // 开户接口（完整 URL 或相对 APIBase）
+	DeleteAPI string `json:"deleteAccountApi"` // 删号接口（完整 URL 或相对 APIBase）
 }
 
-// Label 返回展示名 "host:port"（如 "proxy.example.com:3128"），供客户端代理列表下拉显示。
+// Label 返回展示名：优先配置名，否则 "host:port"，供客户端代理列表下拉显示。
 func (e ProxyServerEntry) Label() string {
+	if e.Name != "" {
+		return e.Name
+	}
 	return e.Host + ":" + strconv.Itoa(e.Port)
 }
 
@@ -153,32 +163,38 @@ type ProxyConfig struct {
 	Enabled    bool               // PROXY_ENABLED，默认 false
 	HTTPPort   int                // PROXY_HTTP_PORT，默认 8080
 	SOCKS5Port int                // PROXY_SOCKS5_PORT，默认 1080
-	Servers    []ProxyServerEntry // PROXY_SERVERS，逗号分隔 host:port:user:pass（服务端自身出网代理外的附加项）
+	Servers    []ProxyServerEntry // PROXY_SERVERS，JSON 数组（服务端自身出网代理外的附加项）
 }
 
-// parseProxyServers 解析 PROXY_SERVERS（逗号分隔，每项 host:port:user:pass）。
-// 空串/非法项静默跳过；合法项按序返回。
+// parseProxyServers 解析 PROXY_SERVERS（JSON 数组）。
+// 空串返回 nil；非合法 JSON 数组记日志后忽略；条目缺 host/非法端口则跳过。
 func parseProxyServers(s string) []ProxyServerEntry {
-	var out []ProxyServerEntry
-	for _, item := range strings.Split(s, ",") {
-		item = strings.TrimSpace(item)
-		if item == "" {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	var raw []ProxyServerEntry
+	if err := json.Unmarshal([]byte(s), &raw); err != nil {
+		logger.Warn("config", "PROXY_SERVERS 非合法 JSON 数组，已忽略", "error", err.Error())
+		return nil
+	}
+	out := make([]ProxyServerEntry, 0, len(raw))
+	for _, e := range raw {
+		e.Host = strings.TrimSpace(e.Host)
+		e.User = strings.TrimSpace(e.User)
+		e.Password = strings.TrimSpace(e.Password)
+		e.Type = strings.TrimSpace(e.Type)
+		if e.Type == "" {
+			e.Type = "http"
+		}
+		e.APIBase = strings.TrimSpace(e.APIBase)
+		e.APIKey = strings.TrimSpace(e.APIKey)
+		e.CreateAPI = strings.TrimSpace(e.CreateAPI)
+		e.DeleteAPI = strings.TrimSpace(e.DeleteAPI)
+		if e.Host == "" || e.Port <= 0 || e.Port > 65535 {
 			continue
 		}
-		parts := strings.Split(item, ":")
-		if len(parts) != 4 {
-			continue
-		}
-		port, err := strconv.Atoi(strings.TrimSpace(parts[1]))
-		if err != nil || port <= 0 || port > 65535 {
-			continue
-		}
-		out = append(out, ProxyServerEntry{
-			Host: strings.TrimSpace(parts[0]),
-			Port: port,
-			User: strings.TrimSpace(parts[2]),
-			Pass: strings.TrimSpace(parts[3]),
-		})
+		out = append(out, e)
 	}
 	return out
 }

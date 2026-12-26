@@ -104,6 +104,27 @@ func buildAccountView(c socketapi.Conn, acc *types.ProxyAccountRow, withPassword
 	return v
 }
 
+// notifyAccountView 构造审批通过通知里随附的账号连接信息（含本人 secret），供客户端直接写入本地中间商并接入，无需再回拉列表。
+func notifyAccountView(c socketapi.Conn, acc *types.ProxyAccountRow) map[string]any {
+	if acc == nil {
+		return nil
+	}
+	v := buildAccountView(c, acc, true)
+	m := map[string]any{
+		"id":       v.ID,
+		"host":     v.Host,
+		"port":     v.Port,
+		"username": v.Username,
+	}
+	if v.ExpiresAt != nil {
+		m["expiresAt"] = *v.ExpiresAt
+	}
+	if v.Password != nil {
+		m["password"] = *v.Password
+	}
+	return m
+}
+
 // ─── 私有工具 ───
 
 func getAuth(c socketapi.Conn) *types.Auth {
@@ -249,12 +270,13 @@ func RegisterProxyHandlers(srv socketapi.Server, store db.Store) {
 		}
 		for _, s := range cfg.Servers {
 			list = append(list, map[string]any{
-				"name": s.Label(),
-				"host": s.Host,
-				"port": s.Port,
-				"type": "http",
-				"auth": true,
-				"user": s.User,
+				"name":     s.Label(),
+				"host":     s.Host,
+				"port":     s.Port,
+				"type":     s.Type,
+				"auth":     true,
+				"user":     s.User,
+				"password": s.Password,
 			})
 		}
 		ack(util.OK(map[string]any{"servers": list}))
@@ -491,11 +513,12 @@ func RegisterProxyHandlers(srv socketapi.Server, store db.Store) {
 		if rows == nil {
 			rows = []types.ProxyRequestItem{}
 		}
-		// approved 且有账号时，为每条请求嵌套账号连接信息（list 不带 password）。
+		// approved 且有账号时嵌套账号连接信息。本人 approved 随响应带 secret（供客户端自动写入本地转发中间商，
+		// 由本地转发层带 Basic Auth 到远端代理；前端只用于自动连接，不做明文展示）。他人/审批人视图仍不带密码。
 		for i := range rows {
 			if rows[i].Status == "approved" && rows[i].AccountID != nil {
 				if acc, gerr := store.GetProxyAccountByID(ctx, *rows[i].AccountID); gerr == nil && acc != nil {
-					rows[i].Account = buildAccountView(c, acc, false)
+					rows[i].Account = buildAccountView(c, acc, rows[i].UserID == a.ID)
 				}
 			}
 		}
@@ -611,6 +634,12 @@ func RegisterProxyHandlers(srv socketapi.Server, store db.Store) {
 		}
 		now := time.Now().UTC()
 		newExpires := now.Add(accessTTL)
+		// 续期：原账号仍未到期时，在原到期时间上叠加新时长（剩余时间 + 新时长）；已到期则从当前时间起算。
+		if req.Status == "renew_pending" && req.AccountID != nil {
+			if orig, gerr := store.GetProxyAccountByID(ctx, *req.AccountID); gerr == nil && orig != nil && orig.ExpiresAt.After(now) {
+				newExpires = orig.ExpiresAt.Add(accessTTL)
+			}
+		}
 		if req.Status == "pending" {
 			// 首批：新建账号，回填 account_id。
 			acc, cerr := store.CreateProxyAccount(ctx, cid, req.UserID, newExpires, nil)
@@ -641,7 +670,7 @@ func RegisterProxyHandlers(srv socketapi.Server, store db.Store) {
 				"kind": "company", "type": "proxy_request_approved", "companyId": cid,
 				"requestId": id, "title": "上网申请已通过",
 				"body":    "您的上网申请已通过，可在详情查看账号",
-				"account": map[string]any{"id": acc.ID, "username": acc.Username, "expiresAt": toIso(acc.ExpiresAt)},
+				"account": notifyAccountView(c, acc),
 			})
 			ack(util.OK(map[string]any{
 				"request": updated,
@@ -664,6 +693,12 @@ func RegisterProxyHandlers(srv socketapi.Server, store db.Store) {
 			ack(util.Fail("审批失败"))
 			return
 		}
+		acc, gerr := store.GetProxyAccountByID(ctx, *req.AccountID)
+		if gerr != nil || acc == nil {
+			logger.Error(mod, "proxy:request:approve 续期后取账号失败", "id", id, "error", gerr.Error())
+			ack(util.Fail("审批失败：账号读取异常"))
+			return
+		}
 		updated, uerr := store.UpdateProxyAccessRequest(ctx, id, db.UpdateProxyAccessRequestInput{
 			Status:     strPtrStr("approved"),
 			ApproverID: &a.ID,
@@ -683,9 +718,10 @@ func RegisterProxyHandlers(srv socketapi.Server, store db.Store) {
 		_ = srv.EmitTo(util.UserRoom(req.UserID), "proxy:request:notification", map[string]any{
 			"kind": "company", "type": "proxy_request_approved", "companyId": cid,
 			"requestId": id, "title": "上网申请已通过",
-			"body": "您的上网申请已通过，可在详情查看账号",
+			"body":    "您的上网申请已通过，可在详情查看账号",
+			"account": notifyAccountView(c, acc),
 		})
-		ack(util.OK(map[string]any{"request": updated}))
+		ack(util.OK(map[string]any{"request": updated, "account": notifyAccountView(c, acc)}))
 	})
 
 	// ---- proxy:request:reject ----

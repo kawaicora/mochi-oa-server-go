@@ -1619,7 +1619,7 @@ type ProxyRequestItem struct {
 	ExpiresAt    *string `json:"expiresAt"`
 	CreatedAt    string  `json:"createdAt"`
 	UpdatedAt    string  `json:"updatedAt"`
-	// Account 嵌套账号连接信息（approved 且有账号时；否则 null）。list 不带 password；get(本人)才带。
+	// Account 嵌套账号连接信息（approved 且有账号时；否则 null）。本人 approved 随响应带 secret 供客户端自动接入；他人/审批人视图不带。
 	Account *ProxyAccountView `json:"account"`
 	// NotifyStopped 业务通知循环提醒已停止（处理或用户主动停止后 true）。
 	NotifyStopped bool `json:"notifyStopped"`
@@ -1632,7 +1632,7 @@ type ProxyAccountView struct {
 	Port      int     `json:"port"`
 	Username  string  `json:"username"`
 	ExpiresAt *string `json:"expiresAt"`
-	Password  *string `json:"password,omitempty"` // 仅 get 本人 approved 时带
+	Password  *string `json:"password,omitempty"` // 仅本人 approved 时带（供客户端自动接入中间商，不做界面展示）
 }
 
 // AssetItem 资产视图。
