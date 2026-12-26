@@ -56,13 +56,12 @@ func resolveProxyHost(c socketapi.Conn) string {
 	return "127.0.0.1"
 }
 
-// proxyPort 读 PROXY_HTTP_PORT，缺省 1081。
-func proxyPort() int {
-	port := 1081
-	if p, err := strconv.Atoi(os.Getenv("PROXY_HTTP_PORT")); err == nil && p > 0 {
-		port = p
+// proxyPortEnv 读指定代理端口 env，缺省 def。
+func proxyPortEnv(name string, def int) int {
+	if p, err := strconv.Atoi(os.Getenv(name)); err == nil && p > 0 {
+		return p
 	}
-	return port
+	return def
 }
 
 // headerGetLower 从握手 headers map（key 已可能小写）取值，大小写不敏感。
@@ -88,14 +87,17 @@ func buildAccountView(c socketapi.Conn, acc *types.ProxyAccountRow, withPassword
 		return nil
 	}
 	host := resolveProxyHost(c)
-	port := proxyPort()
+	httpPort := proxyPortEnv("PROXY_HTTP_PORT", 8080)
 	exp := util.LocalTimeFormat(acc.ExpiresAt)
 	v := &types.ProxyAccountView{
-		ID:        acc.ID,
-		Host:      host,
-		Port:      port,
-		Username:  acc.Username,
-		ExpiresAt: &exp,
+		ID:         acc.ID,
+		Host:       host,
+		Port:       httpPort,
+		Type:       "http",
+		HTTPPort:   httpPort,
+		Socks5Port: proxyPortEnv("PROXY_SOCKS5_PORT", 1080),
+		Username:   acc.Username,
+		ExpiresAt:  &exp,
 	}
 	if withPassword {
 		pw := acc.Secret
@@ -111,10 +113,13 @@ func notifyAccountView(c socketapi.Conn, acc *types.ProxyAccountRow) map[string]
 	}
 	v := buildAccountView(c, acc, true)
 	m := map[string]any{
-		"id":       v.ID,
-		"host":     v.Host,
-		"port":     v.Port,
-		"username": v.Username,
+		"id":         v.ID,
+		"host":       v.Host,
+		"port":       v.Port,
+		"type":       v.Type,
+		"httpPort":   v.HTTPPort,
+		"socks5Port": v.Socks5Port,
+		"username":   v.Username,
 	}
 	if v.ExpiresAt != nil {
 		m["expiresAt"] = *v.ExpiresAt
@@ -159,6 +164,15 @@ func toInt64(v any) (int64, bool) {
 		return i, true
 	}
 	return 0, false
+}
+
+// 申请天数 → 秒数；范围 1..365 天，非法天数返回 false。
+func daysToSeconds(v any) (int64, bool) {
+	days, ok := toInt64(v)
+	if !ok || days < 1 || days > 365 {
+		return 0, false
+	}
+	return days * 24 * 3600, true
 }
 
 func strField(m map[string]any, key string) string {
@@ -302,7 +316,8 @@ func RegisterProxyHandlers(srv socketapi.Server, store db.Store) {
 			}
 		}
 		note := strPtr(d, "note")
-		row, err := store.CreateProxyAccount(ctx, cid, a.ID, expires, note)
+		adminDurSecs := int64(expires.Sub(time.Now().UTC()).Seconds())
+		row, err := store.CreateProxyAccount(ctx, cid, a.ID, expires, adminDurSecs, note)
 		if err != nil {
 			logger.Error(mod, "proxy:account:create 失败", "companyId", cid, "error", err.Error())
 			ack(util.Fail("创建失败"))
@@ -417,7 +432,7 @@ func RegisterProxyHandlers(srv socketapi.Server, store db.Store) {
 		if !ok {
 			return
 		}
-		// 每人同时只能有一条 pending/renew_pending/approved（未完结）申请。
+		// 进行中（pending/renew_pending）的重复申请拦截；已生效允许再次申请叠加。
 		existing, _, err := store.ListProxyAccessRequests(ctx, cid, a.ID, false, "", 1, 50)
 		if err != nil {
 			logger.Error(mod, "proxy:request:create 查重失败", "companyId", cid, "userId", a.ID, "error", err.Error())
@@ -425,10 +440,16 @@ func RegisterProxyHandlers(srv socketapi.Server, store db.Store) {
 			return
 		}
 		for _, r := range existing {
-			if r.Status == "pending" || r.Status == "renew_pending" || r.Status == "approved" {
-				ack(util.Fail("已有待审批或生效中的上网申请"))
+			if r.Status == "pending" || r.Status == "renew_pending" {
+				ack(util.Fail("已有待审批的上网申请"))
 				return
 			}
+		}
+		// 本次申请时长：天数换算秒数；有效期内可再次申请叠加，已过期则重新起算。
+		durationSeconds, durOK := daysToSeconds(d["durationDays"])
+		if !durOK {
+			ack(util.Fail("申请时长需为 1..365 天"))
+			return
 		}
 		// 审批人/抄送人由申请人动态选择（不再读公司级预设审批流）。
 		// 逐 id 校验本公司成员；不传则 []（此时由 admin/owner 兜底审批）。
@@ -466,11 +487,12 @@ func RegisterProxyHandlers(srv socketapi.Server, store db.Store) {
 			}
 		}
 		req, err := store.CreateProxyAccessRequest(ctx, db.CreateProxyAccessRequestInput{
-			CompanyID:   cid,
-			UserID:      a.ID,
-			Note:        strPtr(d, "note"),
-			ApproverIDs: approverIDs,
-			CcIDs:       ccIDs,
+			CompanyID:      cid,
+			UserID:         a.ID,
+			Note:           strPtr(d, "note"),
+			ApproverIDs:    approverIDs,
+			CcIDs:          ccIDs,
+			DurationSeconds: durationSeconds,
 		})
 		if err != nil {
 			logger.Error(mod, "proxy:request:create 失败", "companyId", cid, "userId", a.ID, "error", err.Error())
@@ -633,77 +655,66 @@ func RegisterProxyHandlers(srv socketapi.Server, store db.Store) {
 			return
 		}
 		now := time.Now().UTC()
-		newExpires := now.Add(accessTTL)
-		// 续期：原账号仍未到期时，在原到期时间上叠加新时长（剩余时间 + 新时长）；已到期则从当前时间起算。
-		if req.Status == "renew_pending" && req.AccountID != nil {
-			if orig, gerr := store.GetProxyAccountByID(ctx, *req.AccountID); gerr == nil && orig != nil && orig.ExpiresAt.After(now) {
-				newExpires = orig.ExpiresAt.Add(accessTTL)
+		durSecs := req.DurationSeconds
+		if durSecs <= 0 {
+			durSecs = 7 * 24 * 3600
+		}
+
+		// 定位本人已有账号：优先本条申请回填的 AccountID；否则查本人最近 approved 申请关联的账号（叠加目标）。
+		var existingAcc *types.ProxyAccountRow
+		if req.AccountID != nil {
+			if orig, gerr := store.GetProxyAccountByID(ctx, *req.AccountID); gerr == nil && orig != nil {
+				existingAcc = orig
 			}
 		}
-		if req.Status == "pending" {
-			// 首批：新建账号，回填 account_id。
-			acc, cerr := store.CreateProxyAccount(ctx, cid, req.UserID, newExpires, nil)
+		if existingAcc == nil {
+			if mine, _, lerr := store.ListProxyAccessRequests(ctx, cid, req.UserID, false, "approved", 1, 1); lerr == nil {
+				for _, m := range mine {
+					if m.AccountID != nil {
+						if orig, gerr := store.GetProxyAccountByID(ctx, *m.AccountID); gerr == nil && orig != nil {
+							existingAcc = orig
+						}
+						break
+					}
+				}
+			}
+		}
+
+		// 叠加：原账号仍在有效期内 → 在原到期时间上加本次秒数；已过期或无账号 → 从当下重新起算。
+		base := now
+		if existingAcc != nil && existingAcc.Status == "active" && existingAcc.ExpiresAt.After(now) {
+			base = existingAcc.ExpiresAt
+		}
+		newExpires := base.Add(time.Duration(durSecs) * time.Second)
+		remainSecs := int64(newExpires.Sub(now).Seconds())
+
+		var acc *types.ProxyAccountRow
+		if existingAcc != nil {
+			if rerr := store.ReactivateProxyAccount(ctx, existingAcc.ID, newExpires, remainSecs); rerr != nil {
+				logger.Error(mod, "proxy:request:approve 续期失败", "id", id, "error", rerr.Error())
+				ack(util.Fail("审批失败"))
+				return
+			}
+			existingAcc.ExpiresAt = newExpires
+			acc = existingAcc
+		} else {
+			var cerr error
+			acc, cerr = store.CreateProxyAccount(ctx, cid, req.UserID, newExpires, durSecs, nil)
 			if cerr != nil {
 				logger.Error(mod, "proxy:request:approve 建账号失败", "id", id, "error", cerr.Error())
 				ack(util.Fail("审批失败"))
 				return
 			}
-			accID := acc.ID
-			updated, uerr := store.UpdateProxyAccessRequest(ctx, id, db.UpdateProxyAccessRequestInput{
-				Status:     strPtrStr("approved"),
-				AccountID:  &accID,
-				ApproverID: &a.ID,
-				ApprovedAt: &now,
-				ExpiresAt:  &newExpires,
-			})
-			if uerr != nil {
-				logger.Error(mod, "proxy:request:approve 更新失败", "id", id, "error", uerr.Error())
-				ack(util.Fail("审批失败"))
-				return
-			}
-			// 处理时自动停止循环提醒（幂等）。
-			if err := store.StopProxyNotification(ctx, id, cid); err != nil {
-				logger.Error(mod, "proxy:request:approve 置 notify_stopped 失败", "id", id, "error", err.Error())
-			}
-			updated.NotifyStopped = true
-			_ = srv.EmitTo(util.UserRoom(req.UserID), "proxy:request:notification", map[string]any{
-				"kind": "company", "type": "proxy_request_approved", "companyId": cid,
-				"requestId": id, "title": "上网申请已通过",
-				"body":    "您的上网申请已通过，可在详情查看账号",
-				"account": notifyAccountView(c, acc),
-			})
-			ack(util.OK(map[string]any{
-				"request": updated,
-				"account": map[string]any{
-					"id":        acc.ID,
-					"username":  acc.Username,
-					"secret":    acc.Secret,
-					"expiresAt": toIso(acc.ExpiresAt),
-				},
-			}))
-			return
 		}
-		// renew_pending：复用原账号，重新开通并顺延 30 天。
-		if req.AccountID == nil {
-			ack(util.Fail("申请缺少账号，无法续期"))
-			return
-		}
-		if rerr := store.ReactivateProxyAccount(ctx, *req.AccountID, newExpires); rerr != nil {
-			logger.Error(mod, "proxy:request:approve 续期失败", "id", id, "error", rerr.Error())
-			ack(util.Fail("审批失败"))
-			return
-		}
-		acc, gerr := store.GetProxyAccountByID(ctx, *req.AccountID)
-		if gerr != nil || acc == nil {
-			logger.Error(mod, "proxy:request:approve 续期后取账号失败", "id", id, "error", gerr.Error())
-			ack(util.Fail("审批失败：账号读取异常"))
-			return
-		}
+
+		accID := acc.ID
 		updated, uerr := store.UpdateProxyAccessRequest(ctx, id, db.UpdateProxyAccessRequestInput{
-			Status:     strPtrStr("approved"),
-			ApproverID: &a.ID,
-			ApprovedAt: &now,
-			ExpiresAt:  &newExpires,
+			Status:          strPtrStr("approved"),
+			AccountID:       &accID,
+			ApproverID:      &a.ID,
+			ApprovedAt:      &now,
+			ExpiresAt:       &newExpires,
+			DurationSeconds: &durSecs,
 		})
 		if uerr != nil {
 			logger.Error(mod, "proxy:request:approve 更新失败", "id", id, "error", uerr.Error())
@@ -712,7 +723,7 @@ func RegisterProxyHandlers(srv socketapi.Server, store db.Store) {
 		}
 		// 处理时自动停止循环提醒（幂等）。
 		if err := store.StopProxyNotification(ctx, id, cid); err != nil {
-			logger.Error(mod, "proxy:request:approve(renew) 置 notify_stopped 失败", "id", id, "error", err.Error())
+			logger.Error(mod, "proxy:request:approve 置 notify_stopped 失败", "id", id, "error", err.Error())
 		}
 		updated.NotifyStopped = true
 		_ = srv.EmitTo(util.UserRoom(req.UserID), "proxy:request:notification", map[string]any{
@@ -856,11 +867,17 @@ func RegisterProxyHandlers(srv socketapi.Server, store db.Store) {
 				return
 			}
 		}
+		durSecs, durOK := daysToSeconds(d["durationDays"])
+		if !durOK {
+			ack(util.Fail("申请时长需为 1..365 天"))
+			return
+		}
 		st := "renew_pending"
 		updated, uerr := store.UpdateProxyAccessRequest(ctx, id, db.UpdateProxyAccessRequestInput{
-			Status:      &st,
-			ApproverIDs: approverIDs,
-			CcIDs:       ccIDs,
+			Status:          &st,
+			ApproverIDs:     approverIDs,
+			CcIDs:           ccIDs,
+			DurationSeconds: &durSecs,
 		})
 		if uerr != nil {
 			logger.Error(mod, "proxy:request:renew 失败", "id", id, "error", uerr.Error())

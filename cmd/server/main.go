@@ -173,7 +173,7 @@ func main() {
 	asset.RegisterAssetHandlers(srv, store)
 	job.RegisterJobHandlers(srv, store)
 
-	// ---- 出网代理（默认关闭；PROXY_ENABLED=true 才起 HTTP+SOCKS5 监听，失败降级打日志继续主服务） ----
+	// ---- 出网代理（默认关闭；PROXY_ENABLED=true 才起 HTTP/SOCKS5 监听，失败降级打日志继续主服务） ----
 	var proxySrv *proxypkg.Server
 	if cfg.Proxy.Enabled {
 		proxySrv = proxypkg.New(store, cfg.Proxy.HTTPPort, cfg.Proxy.SOCKS5Port)

@@ -29,7 +29,7 @@ func genSecret() string {
 }
 
 // CreateProxyAccount 新建账号；username 冲突则重试若干次（rand 碰撞概率极低）。
-func (s *MySqlStore) CreateProxyAccount(ctx context.Context, companyID, createdBy int64, expiresAt time.Time, note *string) (*types.ProxyAccountRow, error) {
+func (s *MySqlStore) CreateProxyAccount(ctx context.Context, companyID, createdBy int64, expiresAt time.Time, durationSeconds int64, note *string) (*types.ProxyAccountRow, error) {
 	var lastErr error
 	for i := 0; i < 5; i++ {
 		row := types.ProxyAccountRow{
@@ -37,6 +37,7 @@ func (s *MySqlStore) CreateProxyAccount(ctx context.Context, companyID, createdB
 			Username:  genUsername(companyID),
 			Secret:    genSecret(),
 			ExpiresAt: expiresAt.UTC(),
+			DurationSeconds: durationSeconds,
 			Status:    "active",
 			Note:      note,
 			CreatedBy: createdBy,
@@ -159,14 +160,15 @@ func (s *MySqlStore) SweepExpiredProxyAccounts(ctx context.Context) (int64, erro
 	return res.RowsAffected, nil
 }
 
-// ReactivateProxyAccount 续期：status=active 且 expires_at=新时间。
-func (s *MySqlStore) ReactivateProxyAccount(ctx context.Context, id int64, expiresAt time.Time) error {
+// ReactivateProxyAccount 续期：status=active 且 expires_at=新时间，duration_seconds=本次剩余时长（秒）。
+func (s *MySqlStore) ReactivateProxyAccount(ctx context.Context, id int64, expiresAt time.Time, durationSeconds int64) error {
 	res := s.gorm.WithContext(ctx).Table("proxy_accounts").
 		Where("id = ?", id).
 		Updates(map[string]any{
-			"status":     "active",
-			"expires_at": expiresAt.UTC(),
-			"updated_at": time.Now().UTC(),
+			"status":           "active",
+			"expires_at":       expiresAt.UTC(),
+			"duration_seconds": durationSeconds,
+			"updated_at":       time.Now().UTC(),
 		})
 	if res.Error != nil {
 		return res.Error
@@ -193,6 +195,7 @@ type proxyReqScanRow struct {
 	ApprovalNote *string    `gorm:"column:approval_note"`
 	ApprovedAt   *time.Time `gorm:"column:approved_at"`
 	ExpiresAt    *time.Time `gorm:"column:expires_at"`
+	DurationSeconds int64    `gorm:"column:duration_seconds"`
 	CreatedAt    time.Time  `gorm:"column:created_at"`
 	UpdatedAt    time.Time  `gorm:"column:updated_at"`
 	Username     string     `gorm:"column:username"`
@@ -216,13 +219,15 @@ func scanRowToProxyReq(r proxyReqScanRow) types.ProxyRequestItem {
 		ApprovalNote: r.ApprovalNote,
 		ApprovedAt:   isoPtr(r.ApprovedAt),
 		ExpiresAt:    isoPtr(r.ExpiresAt),
+		DurationSeconds: r.DurationSeconds,
+		DurationDays:  int((r.DurationSeconds + 86399) / 86400),
 		CreatedAt:    toIso(r.CreatedAt),
 		UpdatedAt:    toIso(r.UpdatedAt),
 		NotifyStopped: r.NotifyStopped,
 	}
 }
 
-const proxyReqSelect = "r.id, r.company_id, r.user_id, r.status, r.note, r.account_id, r.approver_ids, r.cc_ids, r.approver_id, r.approval_note, r.approved_at, r.expires_at, r.created_at, r.updated_at, r.notify_stopped, u.username, u.nick"
+const proxyReqSelect = "r.id, r.company_id, r.user_id, r.status, r.note, r.account_id, r.approver_ids, r.cc_ids, r.approver_id, r.approval_note, r.approved_at, r.expires_at, r.duration_seconds, r.created_at, r.updated_at, r.notify_stopped, u.username, u.nick"
 
 // CreateProxyAccessRequest 新建上网申请。
 func (s *MySqlStore) CreateProxyAccessRequest(ctx context.Context, in CreateProxyAccessRequestInput) (*types.ProxyRequestItem, error) {
@@ -234,6 +239,7 @@ func (s *MySqlStore) CreateProxyAccessRequest(ctx context.Context, in CreateProx
 		Note:        in.Note,
 		ApproverIDs: encodeRecipients(in.ApproverIDs),
 		CcIDs:       encodeRecipients(in.CcIDs),
+		DurationSeconds: in.DurationSeconds,
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
@@ -327,6 +333,9 @@ func (s *MySqlStore) UpdateProxyAccessRequest(ctx context.Context, id int64, in 
 	}
 	if in.ExpiresAt != nil {
 		updates["expires_at"] = in.ExpiresAt.UTC()
+	}
+	if in.DurationSeconds != nil {
+		updates["duration_seconds"] = *in.DurationSeconds
 	}
 	if in.ApproverIDs != nil {
 		updates["approver_ids"] = encodeRecipients(in.ApproverIDs)

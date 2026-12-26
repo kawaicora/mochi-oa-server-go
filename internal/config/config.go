@@ -159,10 +159,11 @@ func (e ProxyServerEntry) Label() string {
 
 // ProxyConfig 是无外网员工出网代理（HTTP 隧道 + SOCKS5）配置。
 // 默认全部关闭；PROXY_ENABLED=true 时 main.go 才起代理监听（失败降级打日志继续主服务）。
+// 标准口径：HTTP 代理 8080 隧道内同时承载 HTTP 与 HTTPS 目标，不另开代理链路 TLS 端口。
 type ProxyConfig struct {
 	Enabled    bool               // PROXY_ENABLED，默认 false
-	HTTPPort   int                // PROXY_HTTP_PORT，默认 8080
-	SOCKS5Port int                // PROXY_SOCKS5_PORT，默认 1080
+	HTTPPort   int                // PROXY_HTTP_PORT，HTTP 代理端口（隧道内承载 HTTP/HTTPS）
+	SOCKS5Port int                // PROXY_SOCKS5_PORT，SOCKS5 端口（TCP CONNECT + UDP ASSOCIATE）
 	Servers    []ProxyServerEntry // PROXY_SERVERS，JSON 数组（服务端自身出网代理外的附加项）
 }
 

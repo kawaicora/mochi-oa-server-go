@@ -635,7 +635,8 @@ type ProxyAccountRow struct {
 	CompanyID int64     `db:"company_id" gorm:"index;type:bigint unsigned;not null"`
 	Username  string    `db:"username" gorm:"type:varchar(64);not null;uniqueIndex"`
 	Secret    string    `db:"secret" gorm:"type:varchar(64);not null"`
-	ExpiresAt time.Time `db:"expires_at" gorm:"type:datetime(3);not null"`            // 到期自动失效
+	ExpiresAt time.Time `db:"expires_at" gorm:"type:datetime(3);not null"`            // 到期自动失效（起始时间 + DurationSeconds 秒的派生镜像）
+	DurationSeconds int64  `db:"duration_seconds" gorm:"type:bigint unsigned;not null;default:0"` // 本次开通时长（秒）；过期判断 = 现在 > 起始时间 + DurationSeconds
 	Status    string    `db:"status" gorm:"type:varchar(16);not null;default:active"` // active|disabled
 	Note      *string   `db:"note" gorm:"type:varchar(200)"`
 	CreatedBy int64     `db:"created_by" gorm:"index;type:bigint unsigned;not null"`
@@ -658,7 +659,8 @@ type ProxyAccessRequestRow struct {
 	ApproverID    *int64     `db:"approver_id" gorm:"type:bigint unsigned"`
 	ApprovalNote  *string    `db:"approval_note" gorm:"type:text"`
 	ApprovedAt    *time.Time `db:"approved_at" gorm:"type:datetime(3)"`
-	ExpiresAt     *time.Time `db:"expires_at" gorm:"type:datetime(3)"` // 批准时 now+30 天
+	ExpiresAt     *time.Time `db:"expires_at" gorm:"type:datetime(3)"` // 批准时 起始时间 + DurationSeconds 秒的派生镜像
+	DurationSeconds int64    `db:"duration_seconds" gorm:"type:bigint unsigned;not null;default:0"` // 本次申请时长（秒）；过期判断 = 现在 > 起始时间 + DurationSeconds
 	CreatedAt     time.Time  `db:"created_at" gorm:"type:datetime;not null"`
 	UpdatedAt     time.Time  `db:"updated_at" gorm:"type:datetime;not null"`
 }
@@ -1617,6 +1619,8 @@ type ProxyRequestItem struct {
 	ApprovalNote *string `json:"approvalNote"`
 	ApprovedAt   *string `json:"approvedAt"`
 	ExpiresAt    *string `json:"expiresAt"`
+	DurationSeconds int64 `json:"durationSeconds"`
+	DurationDays   int   `json:"durationDays"`
 	CreatedAt    string  `json:"createdAt"`
 	UpdatedAt    string  `json:"updatedAt"`
 	// Account 嵌套账号连接信息（approved 且有账号时；否则 null）。本人 approved 随响应带 secret 供客户端自动接入；他人/审批人视图不带。
@@ -1629,7 +1633,10 @@ type ProxyRequestItem struct {
 type ProxyAccountView struct {
 	ID        int64   `json:"id"`
 	Host      string  `json:"host"`
-	Port      int     `json:"port"`
+	Port      int     `json:"port"` // 默认协议（http）端口，兼容旧客户端
+	Type      string  `json:"type,omitempty"`        // http | socks5
+	HTTPPort  int     `json:"httpPort,omitempty"`    // HTTP 代理端口（隧道内承载 HTTP/HTTPS）
+	Socks5Port int    `json:"socks5Port,omitempty"`   // SOCKS5 端口（TCP + UDP）
 	Username  string  `json:"username"`
 	ExpiresAt *string `json:"expiresAt"`
 	Password  *string `json:"password,omitempty"` // 仅本人 approved 时带（供客户端自动接入中间商，不做界面展示）

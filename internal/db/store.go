@@ -746,7 +746,7 @@ type Store interface {
 
 	// ─── 出网代理 ───
 	// CreateProxyAccount 新建账号（username 唯一、冲突由实现重试；返回完整行含 secret，仅一次性）。
-	CreateProxyAccount(ctx context.Context, companyID, createdBy int64, expiresAt time.Time, note *string) (*types.ProxyAccountRow, error)
+	CreateProxyAccount(ctx context.Context, companyID, createdBy int64, expiresAt time.Time, durationSeconds int64, note *string) (*types.ProxyAccountRow, error)
 	// ProxyAuthLookup 按 username+secret 鉴权；返回行供调用方校验 status/expires。
 	ProxyAuthLookup(ctx context.Context, username, secret string) (*types.ProxyAccountRow, error)
 	// ListProxyAccounts 公司账号分页（视图不含 secret）。
@@ -758,7 +758,7 @@ type Store interface {
 	// SweepExpiredProxyAccounts 把已过期的 active 账号批量置 disabled，返回处置条数。
 	SweepExpiredProxyAccounts(ctx context.Context) (int64, error)
 	// ReactivateProxyAccount 续期：status=active 且 expires_at=新时间。
-	ReactivateProxyAccount(ctx context.Context, id int64, expiresAt time.Time) error
+	ReactivateProxyAccount(ctx context.Context, id int64, expiresAt time.Time, durationSeconds int64) error
 	// GetProxyAccountByID 取账号行（含 secret，仅服务端内部用）。
 	GetProxyAccountByID(ctx context.Context, id int64) (*types.ProxyAccountRow, error)
 
@@ -844,6 +844,7 @@ type CreateProxyAccessRequestInput struct {
 	Note        *string
 	ApproverIDs []int64 // 审批流快照
 	CcIDs       []int64
+	DurationSeconds int64 // 本次申请时长（秒）
 }
 
 // UpdateProxyAccessRequestInput 上网申请字段更新（nil 字段不动）。
@@ -854,6 +855,7 @@ type UpdateProxyAccessRequestInput struct {
 	ApprovalNote *string
 	ApprovedAt   *time.Time
 	ExpiresAt    *time.Time
+	DurationSeconds *int64
 	ApproverIDs  []int64 // 非 nil 时覆盖快照（renew 用）
 	CcIDs        []int64
 }
