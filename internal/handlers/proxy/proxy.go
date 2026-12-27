@@ -21,6 +21,7 @@ import (
 
 	"mochi-oa-server-go/internal/config"
 	"mochi-oa-server-go/internal/db"
+	"mochi-oa-server-go/internal/handlers/admin"
 	"mochi-oa-server-go/internal/logger"
 	"mochi-oa-server-go/internal/socketapi"
 	"mochi-oa-server-go/internal/types"
@@ -238,15 +239,21 @@ func requireAdmin(c socketapi.Conn, d map[string]any, st db.Store, ack socketapi
 	return a, cid, true
 }
 
-// canApproveRequest：admin/owner 恒可；否则须在该申请 approverIds 快照内。
-func canApproveRequest(req *types.ProxyRequestItem, role string, uid int64) bool {
+// canApproveRequest：server admin 与公司 owner/admin 恒可；否则须在该申请 approverIds 快照内，或落在公司审批人名单内。
+func canApproveRequest(store db.Store, a *types.Auth, req *types.ProxyRequestItem, role string, cid int64) bool {
+	if admin.IsServerAdmin(a, config.Get(), store) {
+		return true
+	}
 	if roleRank(role) >= roleRank("admin") {
 		return true
 	}
 	for _, id := range req.ApproverIDs {
-		if id == uid {
+		if id == a.ID {
 			return true
 		}
+	}
+	if ok, err := store.IsApprover(context.Background(), cid, a.ID); err == nil && ok {
+		return true
 	}
 	return false
 }
@@ -570,7 +577,7 @@ func RegisterProxyHandlers(srv socketapi.Server, store db.Store) {
 			return
 		}
 		isSelf := req.UserID == a.ID
-		if !isSelf && !canApproveRequest(req, role, a.ID) {
+		if !isSelf && !canApproveRequest(store, a, req, role, cid) {
 			ack(util.Fail("无权查看该申请"))
 			return
 		}
@@ -607,7 +614,7 @@ func RegisterProxyHandlers(srv socketapi.Server, store db.Store) {
 			return
 		}
 		isSelf := req.UserID == a.ID
-		if !isSelf && !canApproveRequest(req, role, a.ID) {
+		if !isSelf && !canApproveRequest(store, a, req, role, cid) {
 			ack(util.Fail("无权操作该申请"))
 			return
 		}
@@ -649,7 +656,7 @@ func RegisterProxyHandlers(srv socketapi.Server, store db.Store) {
 			ack(util.Fail("当前状态不可审批"))
 			return
 		}
-		if !canApproveRequest(req, role, a.ID) {
+		if !canApproveRequest(store, a, req, role, cid) {
 			logger.Error(mod, "proxy:request:approve 无权审批", "companyId", cid, "userId", a.ID, "requestId", id)
 			ack(util.Fail("无权审批该申请"))
 			return
@@ -765,7 +772,7 @@ func RegisterProxyHandlers(srv socketapi.Server, store db.Store) {
 			ack(util.Fail("当前状态不可驳回"))
 			return
 		}
-		if !canApproveRequest(req, role, a.ID) {
+		if !canApproveRequest(store, a, req, role, cid) {
 			ack(util.Fail("无权审批该申请"))
 			return
 		}

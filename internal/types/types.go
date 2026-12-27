@@ -627,6 +627,18 @@ type CompanyApprovalCcRow struct {
 	CreatedAt time.Time `db:"created_at" gorm:"type:datetime;not null"`
 }
 
+// CompanyApprovalApproverRow 对应 company_approval_approver 表：公司级审批人名单（一公司可多条，user_id 唯一）。
+// 语义：名单内成员在本公司所有审批（考勤/报销/垫付/上网申请）中均具备审批资格；
+// 公司 owner/admin 与全局 server admin 恒可审批，不依赖本名单。仅公司 owner/admin 可增删改。
+type CompanyApprovalApproverRow struct {
+	ID        int64     `db:"id" gorm:"primaryKey;autoIncrement;type:bigint unsigned;not null"`
+	CompanyID int64     `db:"company_id" gorm:"type:bigint unsigned;not null;uniqueIndex:uk_company_approver_user"`
+	UserID    int64     `db:"user_id" gorm:"type:bigint unsigned;not null;uniqueIndex:uk_company_approver_user"`
+	CreatedBy int64     `db:"created_by" gorm:"type:bigint unsigned;not null;default:0"`
+	CreatedAt time.Time `db:"created_at" gorm:"type:datetime;not null"`
+	UpdatedAt time.Time `db:"updated_at" gorm:"type:datetime;not null"`
+}
+
 // username 全局唯一；secret 仅批准/创建时返回一次，列表/详情视图绝不带出。
 // ProxyAccountRow 对应 proxy_accounts 表（出网代理账号，公司隔离）。
 // username 全局唯一；secret 仅批准/创建时返回一次，列表/详情视图绝不带出。
@@ -769,6 +781,7 @@ func (CheckinRow) TableName() string                { return "checkins" }
 func (CompanyCheckinSettingsRow) TableName() string { return "company_checkin_settings" }
 func (CompanyCheckinRulesRow) TableName() string    { return "company_checkin_rules" }
 func (CompanyApprovalCcRow) TableName() string      { return "company_approval_cc" }
+func (CompanyApprovalApproverRow) TableName() string { return "company_approval_approver" }
 func (ProxyAccountRow) TableName() string           { return "proxy_accounts" }
 func (ProxyAccessRequestRow) TableName() string     { return "proxy_access_requests" }
 func (AssetRow) TableName() string                  { return "assets" }
@@ -829,6 +842,7 @@ type Member struct {
 	Extra     *string `json:"extra,omitempty"`
 	Location  *string `json:"location,omitempty"`
 	Online    *bool   `json:"online,omitempty"` // presence 填充
+	ServerAdmin *bool `json:"serverAdmin,omitempty"` // 全局 server admin 标记（选人/判定豁免用）
 }
 
 // Membership 用户所持公司摘要。
@@ -858,6 +872,7 @@ type DepartmentMember struct {
 	Nick         *string `json:"nick,omitempty"`
 	Avatar       *string `json:"avatar,omitempty"`
 	Online       *bool   `json:"online,omitempty"`
+	ServerAdmin  *bool   `json:"serverAdmin,omitempty"` // 全局 server admin 标记（选人/判定豁免用）
 }
 
 // Group 群。

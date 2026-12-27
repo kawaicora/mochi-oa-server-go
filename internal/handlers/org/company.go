@@ -521,6 +521,8 @@ func RegisterCompanyHandlers(srv socketapi.Server) {
 				members[i].Avatar = &avatar
 				members[i].Phone = &phone
 				members[i].Extra = &extra
+				isAdm := admin.IsServerAdminByUsername(u.Username, config.Get(), store)
+				members[i].ServerAdmin = &isAdm
 			}
 			loc, _ := store.GetUserActiveLocation(ctx, uid)
 			if loc != "" {
@@ -945,6 +947,8 @@ func RegisterCompanyHandlers(srv socketapi.Server) {
 				members[i].Avatar = &avatar
 				members[i].Phone = &phone
 				members[i].Extra = &extra
+				isAdm := admin.IsServerAdminByUsername(u.Username, config.Get(), store)
+				members[i].ServerAdmin = &isAdm
 			}
 			loc, _ := store.GetUserActiveLocation(ctx, uid)
 			if loc != "" {

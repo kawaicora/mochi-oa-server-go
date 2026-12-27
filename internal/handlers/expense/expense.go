@@ -12,7 +12,9 @@ import (
 	"strconv"
 	"strings"
 
+	"mochi-oa-server-go/internal/config"
 	"mochi-oa-server-go/internal/db"
+	"mochi-oa-server-go/internal/handlers/admin"
 	"mochi-oa-server-go/internal/logger"
 	"mochi-oa-server-go/internal/socketapi"
 	"mochi-oa-server-go/internal/types"
@@ -451,7 +453,7 @@ func RegisterExpenseHandlers(srv socketapi.Server, store db.Store) {
 			ack(util.Fail("申请不存在"))
 			return
 		}
-		if !approveAllowed(req.ApproverIDs, role, a.ID) {
+		if !approveAllowed(store, a, req.ApproverIDs, role, cid) {
 			logger.Error(mod, "expense:approve 无权审批", "companyId", cid, "userId", a.ID, "requestId", id)
 			ack(util.Fail("无权审批该申请"))
 			return
@@ -497,7 +499,7 @@ func RegisterExpenseHandlers(srv socketapi.Server, store db.Store) {
 			ack(util.Fail("申请不存在"))
 			return
 		}
-		if !approveAllowed(req.ApproverIDs, role, a.ID) {
+		if !approveAllowed(store, a, req.ApproverIDs, role, cid) {
 			logger.Error(mod, "expense:reject 无权审批", "companyId", cid, "userId", a.ID, "requestId", id)
 			ack(util.Fail("无权审批该申请"))
 			return
@@ -565,15 +567,21 @@ func RegisterExpenseHandlers(srv socketapi.Server, store db.Store) {
 	})
 }
 
-// approveAllowed：admin/owner 恒可审批；否则须在该条申请的 approver_ids 快照内（含自审批）。
-func approveAllowed(approverIDs []int64, role string, currentUID int64) bool {
+// approveAllowed：server admin 与公司 owner/admin 恒可；否则须在本条申请 approver_ids 快照内，或落在公司审批人名单内。
+func approveAllowed(store db.Store, a *types.Auth, approverIDs []int64, role string, cid int64) bool {
+	if admin.IsServerAdmin(a, config.Get(), store) {
+		return true
+	}
 	if roleRank(role) >= roleRank("admin") {
 		return true
 	}
 	for _, uid := range approverIDs {
-		if uid == currentUID {
+		if uid == a.ID {
 			return true
 		}
+	}
+	if ok, err := store.IsApprover(context.Background(), cid, a.ID); err == nil && ok {
+		return true
 	}
 	return false
 }

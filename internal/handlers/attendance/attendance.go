@@ -14,7 +14,9 @@ import (
 	"strings"
 	"time"
 
+	"mochi-oa-server-go/internal/config"
 	"mochi-oa-server-go/internal/db"
+	"mochi-oa-server-go/internal/handlers/admin"
 	"mochi-oa-server-go/internal/handlers/checkin"
 	"mochi-oa-server-go/internal/logger"
 	"mochi-oa-server-go/internal/socketapi"
@@ -550,7 +552,7 @@ func RegisterAttendanceHandlers(srv socketapi.Server, store db.Store) {
 			ack(util.Fail("申请不存在"))
 			return
 		}
-		if !approveAllowed(req, role, a.ID) {
+		if !approveAllowed(store, a, req, role, cid) {
 			logger.Error(mod, "attendance:approve 无权审批", "companyId", cid, "userId", a.ID, "requestId", id)
 			ack(util.Fail("无权审批该申请"))
 			return
@@ -680,7 +682,7 @@ func RegisterAttendanceHandlers(srv socketapi.Server, store db.Store) {
 			ack(util.Fail("申请不存在"))
 			return
 		}
-		if !approveAllowed(req, role, a.ID) {
+		if !approveAllowed(store, a, req, role, cid) {
 			logger.Error(mod, "attendance:reject 无权审批", "companyId", cid, "userId", a.ID, "requestId", id)
 			ack(util.Fail("无权审批该申请"))
 			return
@@ -709,15 +711,21 @@ func RegisterAttendanceHandlers(srv socketapi.Server, store db.Store) {
 	})
 }
 
-// approveAllowed：admin/owner 恒可审批；否则须在该条申请的 approverIds 快照内。
-func approveAllowed(req *types.AttendanceRequest, role string, currentUID int64) bool {
+// approveAllowed：server admin 与公司 owner/admin 恒可；否则须在本条申请 approverIds 快照内，或落在公司审批人名单内。
+func approveAllowed(store db.Store, a *types.Auth, req *types.AttendanceRequest, role string, cid int64) bool {
+	if admin.IsServerAdmin(a, config.Get(), store) {
+		return true
+	}
 	if roleRank(role) >= roleRank("admin") {
 		return true
 	}
 	for _, uid := range req.ApproverIDs {
-		if uid == currentUID {
+		if uid == a.ID {
 			return true
 		}
+	}
+	if ok, err := store.IsApprover(context.Background(), cid, a.ID); err == nil && ok {
+		return true
 	}
 	return false
 }

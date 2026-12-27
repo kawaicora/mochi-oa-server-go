@@ -1,11 +1,11 @@
-// Package approval 实现「公司默认审批抄送人」配置的 socket 事件。
+// Package approval 实现「公司默认审批抄送人」与「公司级审批人名单」配置的 socket 事件。
 //
 // 事件：
-//   - approval:settingsGet：读公司默认抄送人 userId 列表（登录 + 公司成员即可，
-//     供审批发起页预填 ccIds，可在审批页替换/清空，非强制）。
-//   - approval:settingsSet：整表替换公司默认抄送人（仅 owner/admin）。
+//   - approval:settingsGet / approval:settingsSet：公司默认抄送人（成员可读，owner/admin 可写）。
+//   - approval:approverGet：读公司审批人名单 userId 列表（成员可读，发起审批选审批人候选用）。
+//   - approval:approverSet：整表替换公司审批人名单（仅 owner/admin）。
 //
-// 表：company_approval_cc（见 types.CompanyApprovalCcRow）。
+// 表：company_approval_cc、company_approval_approver（见 types）。
 package approval
 
 import (
@@ -53,6 +53,37 @@ func RegisterApprovalHandlers(srv socketapi.Server, store db.Store) {
 		if err := store.SetApprovalCc(ctx, cid, ids); err != nil {
 			logger.Error(mod, "approval:settingsSet 保存失败", "companyId", cid, "error", err.Error())
 			ack(util.Fail("保存默认抄送失败"))
+			return
+		}
+		ack(util.OK(map[string]any{"userIds": ids}))
+	})
+
+	// ---- approval:approverGet：读公司审批人名单（成员可读，发起审批选审批人候选用） ----
+	srv.On("approval:approverGet", func(c socketapi.Conn, data json.RawMessage, ack socketapi.Ack) {
+		_, cid, _, ok := requireMember(c, parseData(data), store, ack)
+		if !ok {
+			return
+		}
+		ids, err := store.GetApproverList(ctx, cid)
+		if err != nil {
+			logger.Error(mod, "approval:approverGet 读取失败", "companyId", cid, "error", err.Error())
+			ack(util.Fail("读取审批人失败"))
+			return
+		}
+		ack(util.OK(map[string]any{"userIds": ids}))
+	})
+
+	// ---- approval:approverSet：整表替换公司审批人名单（owner/admin） ----
+	srv.On("approval:approverSet", func(c socketapi.Conn, data json.RawMessage, ack socketapi.Ack) {
+		d := parseData(data)
+		a, cid, _, ok := requireAdmin(c, d, store, ack)
+		if !ok {
+			return
+		}
+		ids := int64Slice(d["userIds"])
+		if err := store.SetApproverList(ctx, cid, ids, a.ID); err != nil {
+			logger.Error(mod, "approval:approverSet 保存失败", "companyId", cid, "error", err.Error())
+			ack(util.Fail("保存审批人失败"))
 			return
 		}
 		ack(util.OK(map[string]any{"userIds": ids}))

@@ -442,6 +442,9 @@ type Store interface {
 	GetMemberRole(ctx context.Context, companyID, userID int64) (string, error)
 	GetApprovalCc(ctx context.Context, companyID int64) ([]int64, error)
 	SetApprovalCc(ctx context.Context, companyID int64, userIDs []int64) error
+	GetApproverList(ctx context.Context, companyID int64) ([]int64, error)
+	IsApprover(ctx context.Context, companyID, userID int64) (bool, error)
+	SetApproverList(ctx context.Context, companyID int64, userIDs []int64, createdBy int64) error
 	GetMembers(ctx context.Context, companyID int64) ([]types.Member, error)
 	GetUserCompanies(ctx context.Context, userID int64) ([]types.Membership, error)
 	UpdateCompanyLogo(ctx context.Context, companyID int64, avatar string) error

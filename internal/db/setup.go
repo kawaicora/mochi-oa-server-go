@@ -103,6 +103,7 @@ func (s *MySqlStore) autoMigrateTables(ctx context.Context) error {
 		&types.CompanyCheckinSettingsRow{},
 		&types.CompanyCheckinRulesRow{},
 		&types.CompanyApprovalCcRow{},
+		&types.CompanyApprovalApproverRow{},
 		&types.ProxyAccountRow{},
 		&types.ProxyAccessRequestRow{},
 		&types.AssetRow{},
