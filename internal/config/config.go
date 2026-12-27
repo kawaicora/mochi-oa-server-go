@@ -133,71 +133,18 @@ type ServerConfig struct {
 	Proxy ProxyConfig
 }
 
-// ProxyServerEntry 是 .env PROXY_SERVERS JSON 数组里配置的一个附加出网代理服务器。
-// 服务端自身出网代理（HTTP/SOCKS5 监听）总是作为代理列表第一项，其余来自 PROXY_SERVERS。
-// 每个条目 = 代理服务器连接地址 + 第三方开户/删号 API 地址；账号由服务端调第三方 API 开通后落库，再下发客户端。
-type ProxyServerEntry struct {
-	Name      string `json:"name"`
-	Host      string `json:"host"`
-	Port      int    `json:"port"`
-	Type      string `json:"type"` // http | socks5
-	User      string `json:"user"`
-	Password  string `json:"password"`
-	APIBase   string `json:"apiBase"`     // 第三方代理 API 根地址
-	APIKey    string `json:"apiKey"`      // 调用第三方 API 的鉴权密钥
-	CreateAPI string `json:"createAccountApi"` // 开户接口（完整 URL 或相对 APIBase）
-	DeleteAPI string `json:"deleteAccountApi"` // 删号接口（完整 URL 或相对 APIBase）
-}
-
-// Label 返回展示名：优先配置名，否则 "host:port"，供客户端代理列表下拉显示。
-func (e ProxyServerEntry) Label() string {
-	if e.Name != "" {
-		return e.Name
-	}
-	return e.Host + ":" + strconv.Itoa(e.Port)
-}
-
 // ProxyConfig 是无外网员工出网代理（HTTP 隧道 + SOCKS5）配置。
 // 默认全部关闭；PROXY_ENABLED=true 时 main.go 才起代理监听（失败降级打日志继续主服务）。
 // 标准口径：HTTP 代理 8080 隧道内同时承载 HTTP 与 HTTPS 目标，不另开代理链路 TLS 端口。
+// 代理连接字段（host/端口/DNS）均来自容器环境变量；用户名/密码由服务端生成落库，不在此配置。
 type ProxyConfig struct {
-	Enabled    bool               // PROXY_ENABLED，默认 false
-	HTTPPort   int                // PROXY_HTTP_PORT，HTTP 代理端口（隧道内承载 HTTP/HTTPS）
-	SOCKS5Port int                // PROXY_SOCKS5_PORT，SOCKS5 端口（TCP CONNECT + UDP ASSOCIATE）
-	Servers    []ProxyServerEntry // PROXY_SERVERS，JSON 数组（服务端自身出网代理外的附加项）
-}
-
-// parseProxyServers 解析 PROXY_SERVERS（JSON 数组）。
-// 空串返回 nil；非合法 JSON 数组记日志后忽略；条目缺 host/非法端口则跳过。
-func parseProxyServers(s string) []ProxyServerEntry {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return nil
-	}
-	var raw []ProxyServerEntry
-	if err := json.Unmarshal([]byte(s), &raw); err != nil {
-		logger.Warn("config", "PROXY_SERVERS 非合法 JSON 数组，已忽略", "error", err.Error())
-		return nil
-	}
-	out := make([]ProxyServerEntry, 0, len(raw))
-	for _, e := range raw {
-		e.Host = strings.TrimSpace(e.Host)
-		e.User = strings.TrimSpace(e.User)
-		e.Password = strings.TrimSpace(e.Password)
-		e.Type = strings.TrimSpace(e.Type)
-		if e.Type == "" {
-			e.Type = "http"
-		}
-		e.APIBase = strings.TrimSpace(e.APIBase)
-		e.APIKey = strings.TrimSpace(e.APIKey)
-		e.CreateAPI = strings.TrimSpace(e.CreateAPI)
-		e.DeleteAPI = strings.TrimSpace(e.DeleteAPI)
-		if e.Host == "" || e.Port <= 0 || e.Port > 65535 {
-			continue
-		}
-		out = append(out, e)
-	}
-	return out
+	Enabled       bool   // PROXY_ENABLED，默认 false
+	HTTPPort      int    // PROXY_HTTP_PORT，HTTP 代理端口（隧道内承载 HTTP/HTTPS）
+	SOCKS5Port    int    // PROXY_SOCKS5_PORT，SOCKS5 端口（TCP CONNECT + UDP ASSOCIATE）
+	DnsPrimary    string // PROXY_DNS_PRIMARY，明文 DNS1（UDP，经代理出站）
+	DnsSecondary  string // PROXY_DNS_SECONDARY，明文 DNS2（UDP，备用）
+	DnsSecure     bool   // PROXY_DNS_SECURE，是否启用加密 DNS（DoH）
+	DnsSecureAddr string // PROXY_DNS_SECURE_ADDR，加密 DNS 地址/DoH URL
 }
 
 // LiveKitConfig 是 SFU 媒体服务器配置（视频会议 / 远程设备查看统一走 LiveKit）。
@@ -501,10 +448,13 @@ func build() *ServerConfig {
 		ReportRemindWeekly: strEnv("REPORT_REMIND_WEEKLY", "18:00"),
 		// 出网代理：默认关闭，不影响现有服务。
 		Proxy: ProxyConfig{
-			Enabled:    boolEnv("PROXY_ENABLED", false),
-			HTTPPort:   intEnv("PROXY_HTTP_PORT", 8080),
-			SOCKS5Port: intEnv("PROXY_SOCKS5_PORT", 1080),
-			Servers:    parseProxyServers(strEnv("PROXY_SERVERS", "")),
+			Enabled:       boolEnv("PROXY_ENABLED", false),
+			HTTPPort:      intEnv("PROXY_HTTP_PORT", 8080),
+			SOCKS5Port:    intEnv("PROXY_SOCKS5_PORT", 1080),
+			DnsPrimary:    strEnv("PROXY_DNS_PRIMARY", "223.5.5.5"),
+			DnsSecondary:  strEnv("PROXY_DNS_SECONDARY", "119.29.29.29"),
+			DnsSecure:     boolEnv("PROXY_DNS_SECURE", false),
+			DnsSecureAddr: strEnv("PROXY_DNS_SECURE_ADDR", "1.1.1.1"),
 		},
 	}
 }

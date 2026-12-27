@@ -33,28 +33,37 @@ const mod = "handlers/proxy"
 // 续期/开通默认时长。
 const accessTTL = 30 * 24 * time.Hour
 
-// resolveProxyHost 取下发给客户端的代理服务器 host。
-// 取值链：PROXY_HOST env 显式配置 → 否则取客户端握手 Host 头的 host 部分（即客户端连服务器用的地址，
-// 正式环境自动为 oa.kawaimoe.org，无需手工配置）→ 最后回退 127.0.0.1。
-func resolveProxyHost(c socketapi.Conn) string {
-	if h := strings.TrimSpace(os.Getenv("PROXY_HOST")); h != "" {
+// resolveProxyHost 取下发给客户端的代理入口 host。
+// 代理入口地址只由 PROXY_HOST env 显式配置：经中转/穿透时，客户端连接入口不一定是代理服务器自身，
+// 不能用握手 Host 或代码默认值推断。env 未配置返回空，不下发臆造地址（客户端按"代理地址不完整"报错）。
+// 无论配 IP 还是域名，归一化为 IP：域名由服务端出口解析，解析不到返回空。
+func resolveProxyHost(_ socketapi.Conn) string {
+	h := strings.TrimSpace(os.Getenv("PROXY_HOST"))
+	if h == "" {
+		return ""
+	}
+	return normalizeProxyHostIP(h)
+}
+
+// normalizeProxyHostIP 把候选主机名归一化为 IP：已是合法 IP 直接返回；域名由服务端出口解析，
+// 优先返回 IPv4；解析失败返回空（不下发域名，避免客户端在禁外网下无法解析）。
+func normalizeProxyHostIP(h string) string {
+	if ip := net.ParseIP(h); ip != nil {
 		return h
 	}
-	if c != nil {
-		if headers, _ := c.Get("handshakeHeaders").(map[string]any); headers != nil {
-			if v := headerGetLower(headers, "host"); v != "" {
-				if h, _, err := net.SplitHostPort(v); err == nil && h != "" {
-					v = h
-				}
-				// 去掉可能的 [v6] 包裹
-				v = strings.TrimPrefix(strings.TrimSuffix(v, "]"), "[")
-				if v != "" {
-					return v
-				}
-			}
+	ips, err := net.LookupHost(h)
+	if err != nil {
+		return ""
+	}
+	for _, ip := range ips {
+		if net.ParseIP(ip).To4() != nil {
+			return ip
 		}
 	}
-	return "127.0.0.1"
+	if len(ips) > 0 {
+		return ips[0]
+	}
+	return ""
 }
 
 // proxyPortEnv 读指定代理端口 env，缺省 def。
@@ -65,23 +74,6 @@ func proxyPortEnv(name string, def int) int {
 	return def
 }
 
-// headerGetLower 从握手 headers map（key 已可能小写）取值，大小写不敏感。
-func headerGetLower(headers map[string]any, key string) string {
-	for k, v := range headers {
-		if strings.EqualFold(k, key) {
-			switch t := v.(type) {
-			case string:
-				return t
-			case []string:
-				if len(t) > 0 {
-					return t[0]
-				}
-			}
-		}
-	}
-	return ""
-}
-
 // buildAccountView 把 DB 账号转成连接视图；withPassword=true 时带 secret（仅 get 本人）。
 func buildAccountView(c socketapi.Conn, acc *types.ProxyAccountRow, withPassword bool) *types.ProxyAccountView {
 	if acc == nil {
@@ -90,15 +82,20 @@ func buildAccountView(c socketapi.Conn, acc *types.ProxyAccountRow, withPassword
 	host := resolveProxyHost(c)
 	httpPort := proxyPortEnv("PROXY_HTTP_PORT", 8080)
 	exp := util.LocalTimeFormat(acc.ExpiresAt)
+	dns := config.Get().Proxy
 	v := &types.ProxyAccountView{
-		ID:         acc.ID,
-		Host:       host,
-		Port:       httpPort,
-		Type:       "http",
-		HTTPPort:   httpPort,
-		Socks5Port: proxyPortEnv("PROXY_SOCKS5_PORT", 1080),
-		Username:   acc.Username,
-		ExpiresAt:  &exp,
+		ID:            acc.ID,
+		Host:          host,
+		Port:          httpPort,
+		Type:          "http",
+		HTTPPort:      httpPort,
+		Socks5Port:    proxyPortEnv("PROXY_SOCKS5_PORT", 1080),
+		Username:      acc.Username,
+		ExpiresAt:     &exp,
+		DnsPrimary:    dns.DnsPrimary,
+		DnsSecondary:  dns.DnsSecondary,
+		DnsSecure:     dns.DnsSecure,
+		DnsSecureAddr: dns.DnsSecureAddr,
 	}
 	if withPassword {
 		pw := acc.Secret
@@ -114,13 +111,17 @@ func notifyAccountView(c socketapi.Conn, acc *types.ProxyAccountRow) map[string]
 	}
 	v := buildAccountView(c, acc, true)
 	m := map[string]any{
-		"id":         v.ID,
-		"host":       v.Host,
-		"port":       v.Port,
-		"type":       v.Type,
-		"httpPort":   v.HTTPPort,
-		"socks5Port": v.Socks5Port,
-		"username":   v.Username,
+		"id":           v.ID,
+		"host":         v.Host,
+		"port":         v.Port,
+		"type":         v.Type,
+		"httpPort":     v.HTTPPort,
+		"socks5Port":  v.Socks5Port,
+		"username":     v.Username,
+		"dnsPrimary":    v.DnsPrimary,
+		"dnsSecondary": v.DnsSecondary,
+		"dnsSecure":     v.DnsSecure,
+		"dnsSecureAddr": v.DnsSecureAddr,
 	}
 	if v.ExpiresAt != nil {
 		m["expiresAt"] = *v.ExpiresAt
@@ -267,9 +268,7 @@ func RegisterProxyHandlers(srv socketapi.Server, store db.Store) {
 	// ====== 代理服务器列表（任意登录用户可读，供客户端「代理设置」下拉） ======
 
 	// ---- proxy:server:list：下发可用代理服务器列表 ----
-	// 第一项 = 服务端自身出网代理（PROXY_ENABLED=true 时默认存在，无需在 .env 写自身，
-	//          host 由 resolveProxyHost 取 PROXY_HOST/握手 Host，port 取 PROXY_HTTP_PORT）；
-	// 其余   = .env PROXY_SERVERS（host:port:user:pass，逗号分隔）里服主自添加的代理。
+	// 目前只返回服务端自身出网代理一项（PROXY_ENABLED=true 时存在）；第三方附加代理暂不纳入。
 	// 任何登录用户可读；密码绝不下发（客户端连接仍走 proxy_accounts 账号认证链路）。
 	srv.On("proxy:server:list", func(c socketapi.Conn, data json.RawMessage, ack socketapi.Ack) {
 		if getAuth(c) == nil {
@@ -277,7 +276,7 @@ func RegisterProxyHandlers(srv socketapi.Server, store db.Store) {
 			return
 		}
 		cfg := config.Get().Proxy
-		list := make([]map[string]any, 0, len(cfg.Servers)+1)
+		list := make([]map[string]any, 0, 1)
 		if cfg.Enabled {
 			list = append(list, map[string]any{
 				"name": "本服务器代理",
@@ -287,17 +286,6 @@ func RegisterProxyHandlers(srv socketapi.Server, store db.Store) {
 				"self": true,
 				"auth": true, // 需公司申请的代理账号（proxy_accounts）认证
 				"user": "",
-			})
-		}
-		for _, s := range cfg.Servers {
-			list = append(list, map[string]any{
-				"name":     s.Label(),
-				"host":     s.Host,
-				"port":     s.Port,
-				"type":     s.Type,
-				"auth":     true,
-				"user":     s.User,
-				"password": s.Password,
 			})
 		}
 		ack(util.OK(map[string]any{"servers": list}))

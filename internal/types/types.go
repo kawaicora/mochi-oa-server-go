@@ -1655,6 +1655,11 @@ type ProxyAccountView struct {
 	Username  string  `json:"username"`
 	ExpiresAt *string `json:"expiresAt"`
 	Password  *string `json:"password,omitempty"` // 仅本人 approved 时带（供客户端自动接入中间商，不做界面展示）
+	// DNS 上游（来自容器环境变量，随下发给客户端 TUN；非凭据）。
+	DnsPrimary    string `json:"dnsPrimary,omitempty"`    // 明文 DNS1（UDP）
+	DnsSecondary  string `json:"dnsSecondary,omitempty"`  // 明文 DNS2（UDP 备用）
+	DnsSecure     bool   `json:"dnsSecure,omitempty"`     // 是否启用加密 DNS（DoH）
+	DnsSecureAddr string `json:"dnsSecureAddr,omitempty"` // 加密 DNS 地址/DoH URL
 }
 
 // AssetItem 资产视图。
