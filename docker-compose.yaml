@@ -9,12 +9,16 @@ services:
       dockerfile: Dockerfile
     image: mochi-oa-server-go-app:bookworm
     container_name: mochi-oa-server-go-app-c54f8e4
+    # host 网络：容器与宿主机共享网络栈，规避 bridge NAT 下 SOCKS5 UDP ASSOCIATE 的
+    # 内网 BND 地址与随机高端口不可达问题。host 模式下 ports 映射被忽略，端口直接监听宿主机。
+    network_mode: host
     working_dir: /app
     # 二进制仍由下面的 volume 挂载进来，entrypoint 直接执行它（PID 1，SIGTERM 正常）
     command: ["/app/mochi-oa-server_linux_amd64"]
     environment:
       HOST: ${HOST:-0.0.0.0}
-      PORT: ${PORT:-80}
+      # host 模式下直接监听宿主机端口：默认 3000（避开已被 openresty 占用的 80/443）。
+      PORT: ${PORT:-3000}
       STORAGE: mysql
       LOG_SOCKETIO_DETAILS: ${LOG_SOCKETIO_DETAILS:-false}
       # 容器内必须用服务名/容器名，不能写 127.0.0.1
@@ -66,11 +70,6 @@ services:
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
       LIVEKIT_ROOM_PREFIX: ${LIVEKIT_ROOM_PREFIX:-oa}
-    ports:
-      - "${SERVER_PORT:-3000}:${PORT:-80}"
-      # 出网代理映射到宿主机（默认 HTTP 8080 / SOCKS5 1080）
-      - "${PROXY_HTTP_PORT:-8080}:${PROXY_HTTP_PORT:-8080}"
-      - "${PROXY_SOCKS5_PORT:-1080}:${PROXY_SOCKS5_PORT:-1080}"
     volumes:
       - ./dist:/app
       - ./data/oa-data:/app/data
