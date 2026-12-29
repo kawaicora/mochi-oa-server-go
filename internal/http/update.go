@@ -6,6 +6,8 @@
 package http
 
 import (
+	"crypto/sha512"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -26,6 +28,7 @@ import (
 type updatePlatformEntry struct {
 	DownloadURL string `json:"downloadUrl"`
 	Version     string `json:"version,omitempty"`
+	Sha512      string `json:"sha512,omitempty"`
 }
 
 // updateVersionFile /files/version 的持久化结构。
@@ -133,9 +136,13 @@ func registerUpdateRoutes(mux *http.ServeMux, store db.Store, cfg *config.Server
 		if info.Platforms == nil {
 			info.Platforms = map[string]updatePlatformEntry{}
 		}
+		// 对内存中的安装包计算 sha512（base64），随条目下发，供客户端完整性校验。
+		sum := sha512.Sum512(buf)
+		sha512B64 := base64.StdEncoding.EncodeToString(sum[:])
 		info.Platforms[platform] = updatePlatformEntry{
 			DownloadURL: "/files/" + savedName,
 			Version:     version,
+			Sha512:      sha512B64,
 		}
 		keys := []string{platform}
 
