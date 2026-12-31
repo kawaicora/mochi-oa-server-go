@@ -774,6 +774,10 @@ type Store interface {
 	ListProxyAccessRequests(ctx context.Context, companyID, userID int64, all bool, status string, page, pageSize int64) ([]types.ProxyRequestItem, int64, error)
 	// UpdateProxyAccessRequest 通用状态/字段更新（approve/reject/renew 复用）。
 	UpdateProxyAccessRequest(ctx context.Context, id int64, in UpdateProxyAccessRequestInput) (*types.ProxyRequestItem, error)
+	// ListReceivedProxyCC 收到抄送：本人提交 OR 本人为抄送人（含自抄送）。
+	ListReceivedProxyCC(ctx context.Context, companyID, userID int64) ([]types.ProxyRequestItem, error)
+	// MarkProxyCCViewed 把 userID 加入 cc_viewed_ids（幂等）。
+	MarkProxyCCViewed(ctx context.Context, requestID, userID int64) error
 	// StopProxyNotification 置 notify_stopped=1（循环提醒停止，幂等）。
 	StopProxyNotification(ctx context.Context, id, companyID int64) error
 

@@ -667,6 +667,7 @@ type ProxyAccessRequestRow struct {
 	AccountID     *int64     `db:"account_id" gorm:"index;type:bigint unsigned"` // 批准时回填
 	ApproverIDs   string     `db:"approver_ids" gorm:"type:json"`
 	CcIDs         string     `db:"cc_ids" gorm:"type:json"`
+	CcViewedIDs   string     `db:"cc_viewed_ids" gorm:"type:json"`
 	NotifyStopped bool       `db:"notify_stopped" gorm:"type:tinyint(1);not null;default:0"` // 主动停止循环提醒，查询引用列、AutoMigrate 据此建列
 	ApproverID    *int64     `db:"approver_id" gorm:"type:bigint unsigned"`
 	ApprovalNote  *string    `db:"approval_note" gorm:"type:text"`
@@ -1630,6 +1631,7 @@ type ProxyRequestItem struct {
 	AccountID    *int64  `json:"accountId"`
 	ApproverIDs  []int64 `json:"approverIds"`
 	CcIDs        []int64 `json:"ccIds"`
+	CcViewedIds  []int64 `json:"ccViewedIds,omitempty"`
 	ApproverID   *int64  `json:"approverId"`
 	ApprovalNote *string `json:"approvalNote"`
 	ApprovedAt   *string `json:"approvedAt"`

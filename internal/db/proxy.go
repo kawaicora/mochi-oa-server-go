@@ -191,6 +191,7 @@ type proxyReqScanRow struct {
 	AccountID    *int64     `gorm:"column:account_id"`
 	ApproverIDs  string     `gorm:"column:approver_ids"`
 	CcIDs        string     `gorm:"column:cc_ids"`
+	CcViewedIDs  string     `gorm:"column:cc_viewed_ids"`
 	ApproverID   *int64     `gorm:"column:approver_id"`
 	ApprovalNote *string    `gorm:"column:approval_note"`
 	ApprovedAt   *time.Time `gorm:"column:approved_at"`
@@ -215,6 +216,7 @@ func scanRowToProxyReq(r proxyReqScanRow) types.ProxyRequestItem {
 		AccountID:    r.AccountID,
 		ApproverIDs:  decodeRecipients(r.ApproverIDs),
 		CcIDs:        decodeRecipients(r.CcIDs),
+		CcViewedIds:  decodeRecipients(r.CcViewedIDs),
 		ApproverID:   r.ApproverID,
 		ApprovalNote: r.ApprovalNote,
 		ApprovedAt:   isoPtr(r.ApprovedAt),
@@ -227,7 +229,7 @@ func scanRowToProxyReq(r proxyReqScanRow) types.ProxyRequestItem {
 	}
 }
 
-const proxyReqSelect = "r.id, r.company_id, r.user_id, r.status, r.note, r.account_id, r.approver_ids, r.cc_ids, r.approver_id, r.approval_note, r.approved_at, r.expires_at, r.duration_seconds, r.created_at, r.updated_at, r.notify_stopped, u.username, u.nick"
+const proxyReqSelect = "r.id, r.company_id, r.user_id, r.status, r.note, r.account_id, r.approver_ids, r.cc_ids, r.cc_viewed_ids, r.approver_id, r.approval_note, r.approved_at, r.expires_at, r.duration_seconds, r.created_at, r.updated_at, r.notify_stopped, u.username, u.nick"
 
 // CreateProxyAccessRequest 新建上网申请。
 func (s *MySqlStore) CreateProxyAccessRequest(ctx context.Context, in CreateProxyAccessRequestInput) (*types.ProxyRequestItem, error) {
@@ -239,6 +241,7 @@ func (s *MySqlStore) CreateProxyAccessRequest(ctx context.Context, in CreateProx
 		Note:        in.Note,
 		ApproverIDs: encodeRecipients(in.ApproverIDs),
 		CcIDs:       encodeRecipients(in.CcIDs),
+		CcViewedIDs: "[]",
 		DurationSeconds: in.DurationSeconds,
 		CreatedAt:   now,
 		UpdatedAt:   now,
@@ -359,4 +362,52 @@ func (s *MySqlStore) StopProxyNotification(ctx context.Context, id int64, compan
 		Table("proxy_access_requests").
 		Where("id = ? AND company_id = ?", id, companyID).
 		Update("notify_stopped", 1).Error
+}
+
+// ListReceivedProxyCC 收到抄送：本人提交 OR 本人被列为抄送人（含自抄送）。
+func (s *MySqlStore) ListReceivedProxyCC(ctx context.Context, companyID, userID int64) ([]types.ProxyRequestItem, error) {
+	ccJSON := strconv.FormatInt(userID, 10)
+	rows := []proxyReqScanRow{}
+	err := s.gorm.WithContext(ctx).Table("proxy_access_requests r").
+		Joins("LEFT JOIN users u ON u.id = r.user_id").
+		Select(proxyReqSelect).
+		Where("r.company_id = ?", companyID).
+		Where("(r.user_id = ? OR JSON_CONTAINS(r.cc_ids, ?))", userID, ccJSON).
+		Order("r.created_at DESC, r.id DESC").
+		Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	out := []types.ProxyRequestItem{}
+	for _, r := range rows {
+		out = append(out, scanRowToProxyReq(r))
+	}
+	return out, nil
+}
+
+// MarkProxyCCViewed 把 userID 加入该上网申请的 cc_viewed_ids（幂等）。
+func (s *MySqlStore) MarkProxyCCViewed(ctx context.Context, requestID, userID int64) error {
+	var row struct {
+		CcViewedIDs string `gorm:"column:cc_viewed_ids"`
+	}
+	err := s.gorm.WithContext(ctx).Table("proxy_access_requests").
+		Where("id = ?", requestID).
+		Select("IFNULL(cc_viewed_ids,'[]') AS cc_viewed_ids").
+		Take(&row).Error
+	if err != nil {
+		return err
+	}
+	existing := decodeRecipients(row.CcViewedIDs)
+	for _, v := range existing {
+		if v == userID {
+			return nil
+		}
+	}
+	existing = append(existing, userID)
+	return s.gorm.WithContext(ctx).Table("proxy_access_requests").
+		Where("id = ?", requestID).
+		Updates(map[string]any{
+			"cc_viewed_ids": encodeRecipients(existing),
+			"updated_at":    time.Now().UTC(),
+		}).Error
 }

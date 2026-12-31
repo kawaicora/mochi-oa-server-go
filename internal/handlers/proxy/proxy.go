@@ -896,6 +896,84 @@ func RegisterProxyHandlers(srv socketapi.Server, store db.Store) {
 		}
 		ack(util.OK(map[string]any{"request": updated}))
 	})
+
+	// ---- proxy:cc:list：收到抄送（拆 未查看/已查看）----
+	srv.On("proxy:cc:list", func(c socketapi.Conn, data json.RawMessage, ack socketapi.Ack) {
+		d := parseData(data)
+		a, cid, _, ok := requireMember(c, d, store, ack)
+		if !ok {
+			return
+		}
+		rows, err := store.ListReceivedProxyCC(ctx, cid, a.ID)
+		if err != nil {
+			logger.Error(mod, "proxy:cc:list 失败", "companyId", cid, "userId", a.ID, "error", err.Error())
+			ack(util.Fail("获取失败"))
+			return
+		}
+		type ccItem struct {
+			types.ProxyRequestItem
+			Viewed bool `json:"viewed"`
+		}
+		unviewed := []ccItem{}
+		viewed := []ccItem{}
+		for _, r := range rows {
+			isViewed := false
+			for _, v := range r.CcViewedIds {
+				if v == a.ID {
+					isViewed = true
+					break
+				}
+			}
+			item := ccItem{ProxyRequestItem: r, Viewed: isViewed}
+			if isViewed {
+				viewed = append(viewed, item)
+			} else {
+				unviewed = append(unviewed, item)
+			}
+		}
+		ack(util.OK(map[string]any{"unviewed": unviewed, "viewed": viewed}))
+	})
+
+	// ---- proxy:cc:view：把当前用户标记为已查看该抄送（幂等）----
+	srv.On("proxy:cc:view", func(c socketapi.Conn, data json.RawMessage, ack socketapi.Ack) {
+		d := parseData(data)
+		a, cid, _, ok := requireMember(c, d, store, ack)
+		if !ok {
+			return
+		}
+		id, ok := toInt64(d["requestId"])
+		if !ok || id <= 0 {
+			ack(util.Fail("参数不合法"))
+			return
+		}
+		req, err := store.GetProxyAccessRequestByID(ctx, id)
+		if err != nil {
+			logger.Error(mod, "proxy:cc:view 查申请失败", "id", id, "error", err.Error())
+			ack(util.Fail("获取失败"))
+			return
+		}
+		if req == nil || req.CompanyID != cid {
+			ack(util.Fail("申请不存在"))
+			return
+		}
+		isCC := false
+		for _, v := range req.CcIDs {
+			if v == a.ID {
+				isCC = true
+				break
+			}
+		}
+		if !isCC {
+			ack(util.Fail("您不是该申请的抄送人"))
+			return
+		}
+		if err := store.MarkProxyCCViewed(ctx, id, a.ID); err != nil {
+			logger.Error(mod, "proxy:cc:view 失败", "id", id, "userId", a.ID, "error", err.Error())
+			ack(util.Fail("操作失败"))
+			return
+		}
+		ack(util.OK(map[string]any{"ok": true}))
+	})
 }
 
 // ─── 小工具 ───
