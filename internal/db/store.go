@@ -694,8 +694,8 @@ type Store interface {
 	ApproveAttendanceRequest(ctx context.Context, id, approverID int64) (*types.AttendanceRequest, error)
 	// RejectAttendanceRequest 置 rejected：approvalNote=驳回理由。
 	RejectAttendanceRequest(ctx context.Context, id int64, note string) (*types.AttendanceRequest, error)
-	// ListReceivedAttendance 收到审批：本人提交 OR 本人为审批人（含自审批）。
-	ListReceivedAttendance(ctx context.Context, companyID, userID int64) ([]types.AttendanceRequest, error)
+	// ListReceivedAttendance 收到审批：all=true 看全公司；否则本人提交 OR 本人为审批人（含自审批）。
+	ListReceivedAttendance(ctx context.Context, companyID, userID int64, all bool) ([]types.AttendanceRequest, error)
 	// ListReceivedCC 收到抄送：本人提交 OR 本人为抄送人（含自抄送）。
 	ListReceivedCC(ctx context.Context, companyID, userID int64) ([]types.AttendanceRequest, error)
 	// MarkCCViewed 把 userID 加入 cc_viewed_ids（幂等）。
@@ -709,7 +709,7 @@ type Store interface {
 	ListExpenseRequestsByUser(ctx context.Context, companyID, userID int64, category string, page, pageSize int64) ([]types.ExpenseRequest, int64, error)
 	ApproveExpenseRequest(ctx context.Context, id, approverID int64) (*types.ExpenseRequest, error)
 	RejectExpenseRequest(ctx context.Context, id int64, note string) (*types.ExpenseRequest, error)
-	ListReceivedExpense(ctx context.Context, companyID, userID int64) ([]types.ExpenseRequest, error)
+	ListReceivedExpense(ctx context.Context, companyID, userID int64, all bool) ([]types.ExpenseRequest, error)
 	ListReceivedExpenseCC(ctx context.Context, companyID, userID int64) ([]types.ExpenseRequest, error)
 	MarkExpenseCCViewed(ctx context.Context, requestID, userID int64) error
 	StopExpenseNotification(ctx context.Context, requestID int64, companyID int64) error
@@ -720,7 +720,7 @@ type Store interface {
 	ListAdvanceRequestsByUser(ctx context.Context, companyID, userID int64, category string, page, pageSize int64) ([]types.AdvanceRequest, int64, error)
 	ApproveAdvanceRequest(ctx context.Context, id, approverID int64) (*types.AdvanceRequest, error)
 	RejectAdvanceRequest(ctx context.Context, id int64, note string) (*types.AdvanceRequest, error)
-	ListReceivedAdvance(ctx context.Context, companyID, userID int64) ([]types.AdvanceRequest, error)
+	ListReceivedAdvance(ctx context.Context, companyID, userID int64, all bool) ([]types.AdvanceRequest, error)
 	ListReceivedAdvanceCC(ctx context.Context, companyID, userID int64) ([]types.AdvanceRequest, error)
 	MarkAdvanceCCViewed(ctx context.Context, requestID, userID int64) error
 	StopAdvanceNotification(ctx context.Context, requestID int64, companyID int64) error

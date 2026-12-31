@@ -191,15 +191,15 @@ func (s *MySqlStore) RejectAdvanceRequest(ctx context.Context, id int64, note st
 	return s.GetAdvanceByID(ctx, id)
 }
 
-// ListReceivedAdvance 收到审批：本人提交 OR 本人被列为审批人（含自审批）。
-func (s *MySqlStore) ListReceivedAdvance(ctx context.Context, companyID, userID int64) ([]types.AdvanceRequest, error) {
+// ListReceivedAdvance 收到审批：all=true 看全公司；否则本人提交 OR 本人被列为审批人（含自审批）。
+func (s *MySqlStore) ListReceivedAdvance(ctx context.Context, companyID, userID int64, all bool) ([]types.AdvanceRequest, error) {
 	approverJSON := strconv.FormatInt(userID, 10)
+	q := s.advanceBaseQuery(ctx).Select(advanceSelect).Where("r.company_id = ?", companyID)
+	if !all {
+		q = q.Where("(r.user_id = ? OR JSON_CONTAINS(r.approver_ids, ?))", userID, approverJSON)
+	}
 	rows := []advanceScanRow{}
-	err := s.advanceBaseQuery(ctx).Select(advanceSelect).
-		Where("r.company_id = ?", companyID).
-		Where("(r.user_id = ? OR JSON_CONTAINS(r.approver_ids, ?))", userID, approverJSON).
-		Order("r.created_at DESC, r.id DESC").
-		Find(&rows).Error
+	err := q.Order("r.created_at DESC, r.id DESC").Find(&rows).Error
 	if err != nil {
 		return nil, err
 	}

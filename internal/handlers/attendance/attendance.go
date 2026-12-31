@@ -392,12 +392,12 @@ func RegisterAttendanceHandlers(srv socketapi.Server, store db.Store) {
 	// ---- attendance:received:list：收到审批（本人提交 OR 本人为审批人，含自审批）----
 	srv.On("attendance:received:list", func(c socketapi.Conn, data json.RawMessage, ack socketapi.Ack) {
 		d := parseData(data)
-		a, cid, _, ok := requireMember(c, d, store, ack)
+		a, cid, role, ok := requireMember(c, d, store, ack)
 		if !ok {
 			ack(util.Fail("requireMember 失败"))
 			return
 		}
-		rows, err := store.ListReceivedAttendance(ctx, cid, a.ID)
+		rows, err := store.ListReceivedAttendance(ctx, cid, a.ID, listAllowed(store, a, role, cid))
 		if err != nil {
 			logger.Error(mod, "attendance:received:list 失败", "companyId", cid, "userId", a.ID, "error", err.Error())
 			ack(util.Fail("获取失败"))
@@ -723,6 +723,20 @@ func approveAllowed(store db.Store, a *types.Auth, req *types.AttendanceRequest,
 		if uid == a.ID {
 			return true
 		}
+	}
+	if ok, err := store.IsApprover(context.Background(), cid, a.ID); err == nil && ok {
+		return true
+	}
+	return false
+}
+
+// listAllowed：是否可看全公司申请（serverAdmin / 公司 owner·admin / 公司审批人名单成员）。
+func listAllowed(store db.Store, a *types.Auth, role string, cid int64) bool {
+	if admin.IsServerAdmin(a, config.Get(), store) {
+		return true
+	}
+	if roleRank(role) >= roleRank("admin") {
+		return true
 	}
 	if ok, err := store.IsApprover(context.Background(), cid, a.ID); err == nil && ok {
 		return true

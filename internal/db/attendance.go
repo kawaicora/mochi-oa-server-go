@@ -244,16 +244,16 @@ func (s *MySqlStore) RejectAttendanceRequest(ctx context.Context, id int64, note
 	return s.GetAttendanceRequestByID(ctx, id)
 }
 
-// ListReceivedAttendance 收到审批：本公司内 本人提交 OR 本人被列为审批人 的全部申请。
+// ListReceivedAttendance 收到审批：all=true 看全公司；否则本公司内 本人提交 OR 本人被列为审批人 的全部申请。
 // 口径含自审批（本人提交且自己审批）。handler 按 status 拆 pending/processed。
-func (s *MySqlStore) ListReceivedAttendance(ctx context.Context, companyID, userID int64) ([]types.AttendanceRequest, error) {
+func (s *MySqlStore) ListReceivedAttendance(ctx context.Context, companyID, userID int64, all bool) ([]types.AttendanceRequest, error) {
 	approverJSON := strconv.FormatInt(userID, 10)
+	q := s.attendanceBaseQuery(ctx).Select(attendanceSelect).Where("r.company_id = ?", companyID)
+	if !all {
+		q = q.Where("(r.user_id = ? OR JSON_CONTAINS(r.approver_ids, ?))", userID, approverJSON)
+	}
 	rows := []attendanceScanRow{}
-	err := s.attendanceBaseQuery(ctx).Select(attendanceSelect).
-		Where("r.company_id = ?", companyID).
-		Where("(r.user_id = ? OR JSON_CONTAINS(r.approver_ids, ?))", userID, approverJSON).
-		Order("r.created_at DESC, r.id DESC").
-		Find(&rows).Error
+	err := q.Order("r.created_at DESC, r.id DESC").Find(&rows).Error
 	if err != nil {
 		return nil, err
 	}

@@ -259,6 +259,21 @@ func canApproveRequest(store db.Store, a *types.Auth, req *types.ProxyRequestIte
 	return false
 }
 
+// listAllowed：是否可看本公司全部申请（serverAdmin / 公司 owner·admin / 公司审批人名单成员）。
+// 口径与 canApproveRequest 对齐，但不依赖某条申请的 approverIds 快照。
+func listAllowed(store db.Store, a *types.Auth, role string, cid int64) bool {
+	if admin.IsServerAdmin(a, config.Get(), store) {
+		return true
+	}
+	if roleRank(role) >= roleRank("admin") {
+		return true
+	}
+	if ok, err := store.IsApprover(context.Background(), cid, a.ID); err == nil && ok {
+		return true
+	}
+	return false
+}
+
 // ─── 注册入口 ───
 
 // RegisterProxyHandlers 注册 proxy:account:* 与 proxy:request:* 事件。
@@ -519,7 +534,7 @@ func RegisterProxyHandlers(srv socketapi.Server, store db.Store) {
 			return
 		}
 		status := strField(d, "status")
-		all := roleRank(role) >= roleRank("admin")
+		all := listAllowed(store, a, role, cid)
 		page, pageSize := pageArgs(d, 10)
 		rows, total, err := store.ListProxyAccessRequests(ctx, cid, a.ID, all, status, page, pageSize)
 		if err != nil {
